@@ -12,7 +12,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from agent_workspace import MEMBERS, ModuleWorkspace, SDK_ROOT, digest
-from test_agent import TOOLS, record_event, verify_preflight
+from test_agent import ADVERTISED_TOOLS, record_event, verify_preflight
 
 
 class PreflightEvidenceTest(unittest.TestCase):
@@ -21,7 +21,7 @@ class PreflightEvidenceTest(unittest.TestCase):
         self.facts = {}
         self.ledger = []
         self.sha = "a1" * 32
-        self.report = {"board_status": "unseen", "sdk_sha256": self.sha, "tools": list(TOOLS)}
+        self.report = {"board_status": "unseen", "sdk_sha256": self.sha, "tools": list(ADVERTISED_TOOLS)}
 
     def call(self, tool, result, **extra):
         item = {"type": "mcp_tool_call", "server": "antenna", "tool": tool, "result": result, **extra}
@@ -41,6 +41,8 @@ class PreflightEvidenceTest(unittest.TestCase):
         self.assertNotIn(key, repr(self.facts))
 
     def unseen(self):
+        self.call("list_devices", {"structuredContent": {"devices": []}})
+        self.call("list_skills", {"structuredContent": {"skills": []}})
         self.call("inspect_device", {"isError": True, "content": [
             {"type": "text", "text": json.dumps({"code": "DEVICE_NOT_FOUND", "message": "No snapshot"})},
         ]}, status="failed")

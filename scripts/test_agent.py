@@ -25,6 +25,8 @@ TOOLS = (
     "inspect_device", "get_skill", "prepare_upload", "deploy_module", "get_job",
     "invoke_module", "read_output", "open_channel", "close_channel",
 )
+DISCOVERY = ("list_devices", "list_skills")
+ADVERTISED_TOOLS = TOOLS + DISCOVERY + ("stop_module", "reboot_device", "rollback_module")
 BYTE_TOOLS = ("download", "upload", "open_stream", "sample_stream",
               "sdk_sources", "compile_module", "make_input", "verify_echo")
 SHA = re.compile(r"[a-f0-9]{64}\Z")
@@ -51,9 +53,10 @@ def config(name, value):
 
 def preflight_prompt():
     return """Use the native antenna MCP tools to inspect this authorized production Relay.
-Discover and enumerate its available Antenna tools. Call inspect_device once. A missing or
-offline board is a valid preflight observation. Call get_skill for platform/antenna-s3-build@1;
-read its attachment SHA-256. Perform only read operations. Never print, store or echo any
+Discover and enumerate its available Antenna tools. Call list_devices and list_skills, then
+inspect_device. An unseen or offline board is a valid preflight observation. Use get_skill
+for the platform profile reported by the board, or the latest listed platform Skill when
+there is no board snapshot. Read its attachment SHA-256. Perform only read operations. Never print any
 bearer or ticket value. Return a single JSON object with tools (array of unprefixed discovered
 tool names), board_status (online, offline, or unseen), and sdk_sha256. If a tool is inaccessible
 say so rather than inventing a response."""
@@ -246,7 +249,7 @@ def record_event(event, calls, report, ledger, facts):
         print(f"Workspace {category} ({code if isinstance(code, int) else 'unknown'})", flush=True)
     if item.get("type") == "mcp_tool_call":
         tool = str(item.get("tool", "")).split("__")[-1]
-        if tool in TOOLS + BYTE_TOOLS:
+        if tool in ADVERTISED_TOOLS + BYTE_TOOLS:
             result = item.get("result")
             response = parse_tool_result(result)
             unseen = tool == "inspect_device" and response.get("code") == "DEVICE_NOT_FOUND"
@@ -264,7 +267,7 @@ def record_event(event, calls, report, ledger, facts):
                 print("MCP", tool, message, flush=True)
                 return
             calls[tool] += 1
-            if tool == "get_skill" and response.get("skill_id") == "platform/antenna-s3-build@1":
+            if tool == "get_skill" and re.fullmatch(r"platform/antenna-s3-build@\d+", str(response.get("skill_id"))):
                 for attachment in response.get("attachments", []):
                     if isinstance(attachment, dict) and SHA.fullmatch(str(attachment.get("sha256"))):
                         facts["sdk_sha256"] = attachment["sha256"]
@@ -327,10 +330,10 @@ def launch(binary, workspace, env, preflight, prompt, compiler=None):
     schema = workspace / "report-schema.json"
     schema.write_text(json.dumps(make_schema(preflight)), encoding="utf-8")
     args.extend(["--output-schema", str(schema)])
-    args += config("mcp_servers.antenna.url", PRODUCTION_ORIGIN + "/mcp")
+    args += config("mcp_servers.antenna.url", PRODUCTION_ORIGIN)
     args += config("mcp_servers.antenna.bearer_token_env_var", AGENT_ENV)
     args += config("mcp_servers.antenna.required", True)
-    for tool in (("inspect_device", "get_skill") if preflight else TOOLS):
+    for tool in (("inspect_device", "get_skill") + DISCOVERY if preflight else TOOLS + DISCOVERY):
         args += config(f"mcp_servers.antenna.tools.{tool}.approval_mode", "approve")
     args += config("shell_environment_policy.exclude", [AGENT_ENV])
     if not preflight:
@@ -377,11 +380,11 @@ def verify_preflight(report, calls, facts):
     names = [str(n).split("__")[-1] for n in names] if isinstance(names, list) else []
     sha = report.get("sdk_sha256")
     board = report.get("board_status")
-    if (sorted(names) != sorted(TOOLS) or board not in ("online", "offline", "unseen")
+    if (not set(ADVERTISED_TOOLS) <= set(names) or board not in ("online", "offline", "unseen")
             or not SHA.fullmatch(str(sha)) or sha == "0" * 64
             or sha != facts.get("sdk_sha256") or board != facts.get("board_status")
-            or not {"get_skill", "inspect_device"} <= set(calls)):
-        raise ValueError(f"Native preflight discovery incomplete: missing={sorted(set(TOOLS) - set(names))}, "
+            or not {"get_skill", "inspect_device", *DISCOVERY} <= set(calls)):
+        raise ValueError(f"Native preflight discovery incomplete: missing={sorted(set(ADVERTISED_TOOLS) - set(names))}, "
                          f"SDK verified={bool(sha == facts.get('sdk_sha256'))}, calls={dict(calls)}")
     return {"tools": sorted(names), "board_status": board, "sdk_sha256": sha}
 

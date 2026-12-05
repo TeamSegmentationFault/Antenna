@@ -12,7 +12,7 @@ from zipfile import ZipFile
 
 
 MEMBERS = ("build.py", "profile.c", "include/antenna_host.h", "examples/button_rgb.c",
-           "examples/button_rgb_plus.c", "README.md", "LICENSE")
+           "examples/button_rgb_plus.c", "exports.def", "native-headers.zip", "README.md", "LICENSE")
 SDK_ROOT = Path(__file__).resolve().parents[1] / "sdk"
 INPUT = bytes(range(256)) * 288
 
@@ -43,7 +43,7 @@ class ModuleWorkspace:
 
     def _extract(self):
         archive = self.path("sdk.zip")
-        if archive.stat().st_size > 2**20:
+        if archive.stat().st_size > 16 << 20:
             raise ValueError("SDK archive exceeds the supported size")
         sha = digest(archive.read_bytes())
         receipts = self.path("byte-events.jsonl").read_text(encoding="utf-8").splitlines()
@@ -53,14 +53,21 @@ class ModuleWorkspace:
         with ZipFile(archive) as sdk:
             for name in MEMBERS:
                 info = sdk.getinfo(name)
-                if info.file_size > 128 * 1024 or sdk.namelist().count(name) != 1:
+                limit = (12 << 20) if name == "native-headers.zip" else (128 << 10)
+                if info.file_size > limit or sdk.namelist().count(name) != 1:
                     raise ValueError("Unexpected SDK member size or duplicate name")
                 data = sdk.read(info)
                 # The helper executes this recipe on the host. Authenticate its source
                 # against the installed SDK tooling independently of the Relay ticket.
-                if name == "build.py" and data.replace(b"\r\n", b"\n") != (
-                        SDK_ROOT / "build.py").read_bytes().replace(b"\r\n", b"\n"):
-                    raise ValueError("Downloaded build recipe differs from the installed SDK")
+                if name in {"build.py", "native-headers.zip"}:
+                    trusted = (SDK_ROOT / name).read_bytes()
+                    if name == "build.py":
+                        trusted = trusted.replace(b"\r\n", b"\n")
+                        matches = data.replace(b"\r\n", b"\n") == trusted
+                    else:
+                        matches = data == trusted
+                    if not matches:
+                        raise ValueError("Downloaded build recipe or headers differ from the installed SDK")
                 path = self.path("sdk/" + name)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
