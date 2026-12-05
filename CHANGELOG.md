@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-06
+
+Deploy the Relay with Docker Compose behind Nginx on AMD64 or ARM64. The published image includes the module SDK.
+
 ### Added
 
 - An AMD64 and ARM64 Relay image with bundled skills and SDK, published to GHCR by GitHub Actions on version tags.
