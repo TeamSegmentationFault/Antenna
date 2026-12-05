@@ -4,6 +4,7 @@
 
 ### Changed
 
+- The platform Skill and SDK guide now target Espressif's standalone Xtensa toolchain for module builds on Linux AMD64 and ARM64. They include the official archive checksums and a build recipe that runs without root privileges.
 - ESP32-S3 firmware builds default to the public Relay at `mcp.tongji.sh`, negotiate TLS 1.3 and validate its certificate with the ESP-IDF root bundle. Select `-RelayProfile lan` to build with a local Relay URL and CA.
 
 ### Added
