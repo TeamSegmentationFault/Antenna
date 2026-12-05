@@ -1,0 +1,56 @@
+# Antenna
+
+Antenna lets an MCP client deploy a native application to an ESP32-S3, interact with it while it runs, and receive physical events by webhook. The board initiates one authenticated WSS connection to a Go Relay. A downloaded module describes its own operations and continuous channels.
+
+## Run the LAN demo
+
+Use an ESP32-S3-DevKitC-1 v1.1 N16R8, ESP-IDF v6.1.1, Go 1.25 or newer and a C compiler for SQLite. Activate the ESP-IDF PowerShell environment. The local setup script uses Python's `cryptography` package. The board test also uses `requests` and `websockets` with its synchronous client API.
+
+1. Put the board and laptop on a reachable network. An iPhone hotspot needs 2.4 GHz for this board; enable Maximize Compatibility. Check the laptop's actual hotspot-facing IPv4 address with `ipconfig`. USB tethering and Wi-Fi can obtain different addresses.
+2. From the repository root, generate the LAN CA, server certificate, independent bearer credentials, local firmware provisioning, and downloadable SDK. Enter the exact SSID including Unicode punctuation. The password prompt hides input.
+
+   ```powershell
+   python scripts/local_setup.py --ip <laptop-hotspot-ip> --ssid '<exact hotspot SSID>'
+   ```
+
+3. Start these services in separate terminals. The Relay listens on TCP 8443. The local event receiver listens on loopback port 8181. Each launcher builds its executable before starting it.
+
+   ```powershell
+   python scripts/run_local.py relay
+   python scripts/run_local.py webhook
+   ```
+
+4. Build and flash the base firmware. This replaces the application on the selected board. The build uses `build/firmware/sdkconfig` and the checked-in N16R8 defaults. The station reads the private provisioning data during compilation.
+
+   ```powershell
+   ./scripts/firmware-build.ps1
+   ./scripts/firmware-build.ps1 -FlashPort COM6
+   ```
+
+5. Inspect the board using MCP and run the hardware acceptance suite. The suite downloads the SDK through its scoped attachment, builds both modules, writes them to the board, and leaves the final module running. Press and release BOOT on the running board to deliver a physical event.
+
+   ```powershell
+   python scripts/test_board.py --inspect
+   python scripts/test_board.py --deployments 20
+   ```
+
+The local launcher reads `.local/run/relay.json`. Configure your MCP client's Streamable HTTP endpoint as the configured HTTPS origin followed by `/mcp`, send `Authorization: Bearer <ANTENNA_AGENT_TOKEN>`, and trust `.local/run/ca.pem`. Keep the private provisioning directory on this computer. If the host address changes, repeat setup for the new address, restart the Relay, and rebuild and flash the board. Existing local tokens and the CA key are reused.
+
+## Using the running module
+
+Discover its GPIO bindings, build profile and operations with `inspect_device`. Read the platform and peripheral skills using the returned IDs. Use `prepare_upload` and an authenticated raw HTTP PUT to transfer an ELF or binary input. Use `deploy_module` or `invoke_module`, then poll `get_job`. Fetch referenced outputs with `read_output`.
+
+Open the example's `board_io` duplex channel and supply its token as a bearer header when connecting to the returned WSS URL. A three-byte RGB payload controls the LED. The board streams real button state with its uptime. The onboard BOOT button on GPIO0 and RGB LED on GPIO38 are the complete inventory for this assembly.
+
+The base firmware keeps operating when the Relay disconnects. A cold boot clears the active module. Reuse the stored artifact ID to deploy it again.
+
+## Development and deployment
+
+- [Cloud deployment and webhook integration](docs/cloud-deployment.md)
+- [Device wire protocol](docs/specs/device-protocol-v1.md)
+- [Architecture decision](docs/adrs/0001-relay-and-module-lifecycle.md)
+- [Implementation and acceptance plan](docs/plans/0001-antenna-v01.md)
+- [Module authoring guide](sdk/README.md)
+
+Run `go test -race ./...` and `go vet ./...` in `relay/`. The tests exercise an actual HTTPS MCP client and WSS peer, SQLite persistence, event retry, transfer integrity, and scoped credentials. The board test records physical measurements in `.local/run/board-results.json`.
+
