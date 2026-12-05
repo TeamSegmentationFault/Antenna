@@ -10,7 +10,7 @@ Point the relay's DNS name at the host, allow inbound TCP 443, and provision its
 sudo pacman -Syu --needed docker docker-compose
 sudo systemctl enable --now docker
 mkdir -p ~/antenna && cd ~/antenna
-curl -fLO https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.1.2/compose.yaml
+curl -fLO https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.2.0/compose.yaml
 ```
 
 From this directory create a private `.env` file. On a new installation, replace `relay.example.org` with the certificate's name and generate independent credentials once. When migrating a deployment, use its existing origin, device ID and credentials.
@@ -18,7 +18,7 @@ From this directory create a private `.env` file. On a new installation, replace
 ```sh
 umask 077
 cat > .env <<EOF
-ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.1.2
+ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.2.0
 ANTENNA_BASE_URL=https://relay.example.org
 ANTENNA_DEVICE_ID=board-demo
 ANTENNA_AGENT_TOKEN=$(openssl rand -hex 32)

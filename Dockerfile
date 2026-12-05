@@ -12,7 +12,7 @@ WORKDIR /src/relay
 COPY relay/go.mod relay/go.sum ./
 RUN go mod download
 COPY relay/ ./
-ARG VERSION=0.2.0-dev
+ARG VERSION=0.2.0
 RUN CGO_ENABLED=1 go build -mod=readonly -trimpath -ldflags="-X main.version=${VERSION}" -o /out/relay .
 
 FROM debian:bookworm-slim

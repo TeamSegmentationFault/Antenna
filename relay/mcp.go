@@ -10,7 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var version = "0.2.0-dev"
+var version = "0.2.0"
 
 type toolSpec struct {
 	name, description string

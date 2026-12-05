@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-06
+
+Agents can discover boards and Skills from the Relay's HTTPS origin, build native modules on Linux, macOS or Windows, and drive an ST7789 display and CAM12 camera, microphone and speaker. The ESP32-S3 can restart a healthy module offline and report the cause of a module crash.
+
+### Added
+
 - Agents can connect at the HTTPS origin, list devices and Skills, and read device snapshots and versioned Skill text using MCP resources.
 - A password-protected demo page persists optional peripheral declarations. The board confirms its applied inventory revision after boot, reconnect and edits. The onboard button and RGB LED are always present.
 - Added fixed wiring and native-module Skills for a 240 × 320 ST7789 SPI panel and a composite CAM12 USB camera, microphone and speaker. The SDK includes a panel test pattern, a USB descriptor reader and a module for UVC still images and UAC1 PCM recording and playback.
