@@ -25,17 +25,22 @@ def package_sdk():
         raise SystemExit("The SDK source is missing.")
     archive = SKILL / "antenna-sdk.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
+    entries = {"LICENSE": ROOT / "LICENSE"}
+    for name in ("README.md", "addr2line.py", "build.py", "exports.def", "native-headers.zip", "profile.c"):
+        entries[name] = source / name
+    for subdir in ("examples", "include", "peripherals"):
+        for path in (source / subdir).rglob("*"):
+            if path.is_file() and path.suffix in {".c", ".h"}:
+                entries[path.relative_to(source).as_posix()] = path
     with zipfile.ZipFile(archive.with_suffix(".tmp"), "w", zipfile.ZIP_DEFLATED) as out:
-        license_entry = zipfile.ZipInfo("LICENSE", (2020, 1, 1, 0, 0, 0))
-        out.writestr(license_entry, (ROOT / "LICENSE").read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
-        for path in sorted(source.rglob("*")):
-            parts = path.relative_to(source).parts
-            if path.is_file() and not {"build", "__pycache__", ".native"}.intersection(parts):
-                entry = zipfile.ZipInfo("/".join(parts), (2020, 1, 1, 0, 0, 0))
-                data = path.read_bytes()
-                if path.suffix in {".h", ".c", ".py", ".md", ".def", ".json"}:
-                    data = data.replace(b"\r\n", b"\n")
-                out.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
+        for name, path in sorted(entries.items()):
+            entry = zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            data = path.read_bytes()
+            if path.suffix != ".zip":
+                data = data.replace(b"\r\n", b"\n")
+            out.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
     archive.with_suffix(".tmp").replace(archive)
     print(f"Packaged {archive.relative_to(ROOT)}")
 

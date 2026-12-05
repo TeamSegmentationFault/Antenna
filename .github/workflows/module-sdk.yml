@@ -26,21 +26,29 @@ jobs:
           path: idf
           sparse-checkout: tools
           persist-credentials: false
-      - name: Install Espressif's standalone compiler and build the distributed SDK
+      - name: Build the distributed SDK on Linux and macOS
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          tmp="$RUNNER_TEMP"
-          py=python3
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            tmp=$(cygpath -m "$tmp")
-            py=python
-          fi
-          export IDF_TOOLS_PATH="$tmp/esp-tools"
-          "$py" idf/tools/idf_tools.py install xtensa-esp-elf@esp-15.2.0_20251204
+          export IDF_TOOLS_PATH="$RUNNER_TEMP/esp-tools"
+          python3 idf/tools/idf_tools.py install xtensa-esp-elf@esp-15.2.0_20251204
           cc="$IDF_TOOLS_PATH/tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc"
-          if [[ "$RUNNER_OS" == Windows ]]; then cc="$cc.exe"; fi
           "$cc" --version
-          "$py" scripts/local_setup.py --package-only
-          "$py" -m zipfile -e skills/platform/antenna-s3-build@2/antenna-sdk.zip "$tmp/antenna-sdk"
-          cd "$tmp/antenna-sdk"
-          "$py" build.py --cc "$cc" --debug examples/button_rgb.c peripherals/st7789.c peripherals/cam12_probe.c peripherals/cam12_media.c
+          python3 scripts/local_setup.py --package-only
+          python3 -m zipfile -e skills/platform/antenna-s3-build@2/antenna-sdk.zip "$RUNNER_TEMP/antenna-sdk"
+          cd "$RUNNER_TEMP/antenna-sdk"
+          python3 build.py --cc "$cc" --debug examples/button_rgb.c peripherals/st7789.c peripherals/cam12_probe.c peripherals/cam12_media.c
+      - name: Build the distributed SDK on native Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:IDF_TOOLS_PATH = Join-Path $env:RUNNER_TEMP 'esp-tools'
+          python idf/tools/idf_tools.py install xtensa-esp-elf@esp-15.2.0_20251204
+          $cc = Join-Path $env:IDF_TOOLS_PATH 'tools/xtensa-esp-elf/esp-15.2.0_20251204/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc.exe'
+          & $cc --version
+          python scripts/local_setup.py --package-only
+          $sdk = Join-Path $env:RUNNER_TEMP 'antenna-sdk'
+          python -m zipfile -e skills/platform/antenna-s3-build@2/antenna-sdk.zip $sdk
+          Set-Location -LiteralPath $sdk
+          python build.py --cc $cc --debug examples/button_rgb.c peripherals/st7789.c peripherals/cam12_probe.c peripherals/cam12_media.c
