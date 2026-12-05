@@ -20,7 +20,7 @@ Use an ESP32-S3-DevKitC-1 v1.1 N16R8, ESP-IDF v6.1.1, Go 1.25 or newer and a C c
    python scripts/run_local.py webhook
    ```
 
-4. Build and flash the base firmware. This replaces the application on the selected board. The build uses `build/firmware/sdkconfig` and the checked-in N16R8 defaults. The station reads the private provisioning data during compilation.
+4. Build and flash the base firmware. This replaces the application on the selected board. The build uses `build/firmware/sdkconfig` and the checked-in N16R8 defaults. The station reads the private provisioning data during compilation. At boot it obtains network time before opening WSS. On an isolated LAN, set `ntp_server` in the private provisioning file to a reachable NTP server.
 
    ```powershell
    ./scripts/firmware-build.ps1
@@ -51,6 +51,11 @@ The base firmware keeps operating when the Relay disconnects. A cold boot clears
 - [Architecture decision](docs/adrs/0001-relay-and-module-lifecycle.md)
 - [Implementation and acceptance plan](docs/plans/0001-antenna-v01.md)
 - [Module authoring guide](sdk/README.md)
+- [Changelog](CHANGELOG.md)
 
 Run `go test -race ./...` and `go vet ./...` in `relay/`. The tests exercise an actual HTTPS MCP client and WSS peer, SQLite persistence, event retry, transfer integrity, and scoped credentials. The board test records physical measurements in `.local/run/board-results.json`.
+
+## License
+
+Antenna is licensed under the Apache License, Version 2.0. The downloadable SDK includes a copy. See [LICENSE](LICENSE).
 

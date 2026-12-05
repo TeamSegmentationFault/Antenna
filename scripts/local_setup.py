@@ -26,6 +26,8 @@ def package_sdk():
     archive = SKILL / "antenna-sdk.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive.with_suffix(".tmp"), "w", zipfile.ZIP_DEFLATED) as out:
+        license_entry = zipfile.ZipInfo("LICENSE", (2020, 1, 1, 0, 0, 0))
+        out.writestr(license_entry, (ROOT / "LICENSE").read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
         for path in sorted(source.rglob("*")):
             parts = path.relative_to(source).parts
             if path.is_file() and not {"build", "__pycache__"}.intersection(parts):

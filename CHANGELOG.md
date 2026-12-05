@@ -1,0 +1,21 @@
+# Changelog
+
+## Unreleased
+
+### Added
+
+- A Go Relay with nine Streamable HTTP MCP tools for device discovery, build skills, module deployment, runtime calls, binary objects and duplex channels.
+- ESP32-S3-DevKitC-1 v1.1 N16R8 firmware with Wi-Fi station mode, authenticated WSS, GPIO inventory and hot replacement of resident Xtensa ELF modules.
+- Persistent jobs, device reconnection and reconciliation, scoped transfer tickets, and authenticated webhook delivery with retries and event deduplication.
+- A downloadable C module SDK, two BOOT/RGB examples and a digest-pinned ESP-IDF v6.1.1 container recipe.
+- LAN provisioning, hardware acceptance tools, measured performance results, and a Linux deployment guide.
+
+### Security
+
+- The board synchronizes its clock and checks the Relay certificate's trust chain, hostname and validity dates. Agent, device and webhook credentials have separate roles.
+- Local credentials, private keys, event data, build measurements and design notes under `.local/` are excluded from Git.
+
+### Licensing
+
+- The project and its downloadable SDK are distributed under the Apache License, Version 2.0.
+

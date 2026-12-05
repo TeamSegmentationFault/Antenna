@@ -23,8 +23,7 @@ build/
 *.a
 *.out
 *.exe
-.local/run/
-.local/relay-data/
+/.local/
 skills/**/antenna-sdk.zip
 
 # ESP-IDF specific build outputs
