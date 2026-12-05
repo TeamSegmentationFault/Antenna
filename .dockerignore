@@ -2,12 +2,15 @@
 !LICENSE
 !relay/
 !relay/*.go
+!relay/peripherals.html
 !relay/go.mod
 !relay/go.sum
 !scripts/
 !scripts/local_setup.py
 !sdk/
 !sdk/**
+!sdk-archive/
+!sdk-archive/antenna-sdk-v1.zip
 !skills/
 !skills/**
 **/__pycache__/

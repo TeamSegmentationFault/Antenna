@@ -2,6 +2,7 @@ FROM --platform=$BUILDPLATFORM python:3.13-slim-bookworm AS skills
 WORKDIR /src
 COPY LICENSE ./
 COPY scripts/local_setup.py scripts/
+COPY sdk-archive/ sdk-archive/
 COPY sdk/ sdk/
 COPY skills/ skills/
 RUN python scripts/local_setup.py --package-only
@@ -11,7 +12,7 @@ WORKDIR /src/relay
 COPY relay/go.mod relay/go.sum ./
 RUN go mod download
 COPY relay/ ./
-ARG VERSION=0.1.2
+ARG VERSION=0.2.0-dev
 RUN CGO_ENABLED=1 go build -mod=readonly -trimpath -ldflags="-X main.version=${VERSION}" -o /out/relay .
 
 FROM debian:bookworm-slim

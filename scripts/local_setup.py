@@ -7,14 +7,19 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / ".local/run"
-SKILL = ROOT / "skills/platform/antenna-s3-build@1"
+SKILL = ROOT / "skills/platform/antenna-s3-build@2"
 
 
 def package_sdk():
+    old = ROOT / "skills/platform/antenna-s3-build@1/antenna-sdk.zip"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "sdk-archive/antenna-sdk-v1.zip", old.with_suffix(".tmp"))
+    old.with_suffix(".tmp").replace(old)
     source = ROOT / "sdk"
     if not (source / "build.py").is_file():
         raise SystemExit("The SDK source is missing.")
@@ -25,9 +30,12 @@ def package_sdk():
         out.writestr(license_entry, (ROOT / "LICENSE").read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
         for path in sorted(source.rglob("*")):
             parts = path.relative_to(source).parts
-            if path.is_file() and not {"build", "__pycache__"}.intersection(parts):
+            if path.is_file() and not {"build", "__pycache__", ".native"}.intersection(parts):
                 entry = zipfile.ZipInfo("/".join(parts), (2020, 1, 1, 0, 0, 0))
-                out.writestr(entry, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+                data = path.read_bytes()
+                if path.suffix in {".h", ".c", ".py", ".md", ".def", ".json"}:
+                    data = data.replace(b"\r\n", b"\n")
+                out.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
     archive.with_suffix(".tmp").replace(archive)
     print(f"Packaged {archive.relative_to(ROOT)}")
 

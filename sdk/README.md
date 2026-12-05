@@ -1,84 +1,26 @@
-# Antenna module SDK v1
+# Antenna ESP32-S3 module SDK v2
 
-Build profile `antenna-s3-build@1` targets ESP32-S3 with host ABI `antenna-host@1`, ESP-IDF v6.1.1 and Espressif ELF Loader 2.1.0. The compiler produces a freestanding Xtensa ELF32 little-endian PIC shared object. The SDK's profile section identifies the required host, build profile and target. The upload and board runtime check the metadata independently.
+This kit targets `antenna-host@2` and `antenna-s3-build@2` on an ESP32-S3. Inspect the board to check the target and build profile before uploading an ELF. The compiler, the portable native headers and the device's linked exports must agree.
 
-## Native Linux build
+## Build
 
-From the extracted SDK root, run the block below on Debian or Arch Linux with an x86_64 or arm64 host. It uses Python 3 and checks for the ESP32-S3 compiler and its matching `strip` on `PATH`. If needed, it downloads Espressif’s prebuilt toolchain to a versioned directory under `${XDG_DATA_HOME:-$HOME/.local/share}/antenna/toolchains`. The archive names and SHA-256 values come from the [ESP-IDF v6.1.1 tool manifest](https://github.com/espressif/esp-idf/blob/v6.1.1/tools/tools.json).
+Install Espressif's Xtensa toolchain and add `xtensa-esp-elf/bin` to PATH. With an ESP-IDF v6.1.1 checkout, use `python tools/idf_tools.py install xtensa-esp-elf@esp-15.2.0_20251204`. Standalone Linux, macOS and Windows hosts can extract the official archive for their architecture. The platform Skill lists the asset and SHA-256 for each host. [Official tool installation](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/api-guides/tools/idf-tools.html) · [Pinned Espressif manifest](https://github.com/espressif/esp-idf/blob/v6.1.1/tools/tools.json#L169-L241)
 
-The default source is `examples/button_rgb.c` and the resulting upload file is `build/button_rgb.app.elf`. To build your own application, set `ANTENNA_MODULE_SOURCE` to its `.c` path before running the same block. A source named `my_app.c` produces `build/my_app.app.elf`.
-
-```sh
-(
-set -eu
-# Install missing prerequisites with your distribution’s package manager:
-# Debian: sudo apt-get update && sudo apt-get install python3 curl ca-certificates tar xz-utils coreutils grep
-# Arch:   sudo pacman -S --needed python curl ca-certificates tar xz coreutils grep
-
-tag=esp-15.2.0_20251204
-has_toolchain() {
-    [ -n "$1" ] && [ -x "$1" ] && [ -x "${1%gcc}strip" ] &&
-        "$1" --version | grep -Fq "(crosstool-NG $tag) 15.2.0" &&
-        "${1%gcc}strip" --version | grep -Fq "(crosstool-NG $tag)"
-}
-
-cc=$(command -v xtensa-esp32s3-elf-gcc || true)
-if ! has_toolchain "$cc"; then
-    case "$(uname -sm)" in
-        "Linux x86_64")
-            arch=x86_64
-            sha=3d50f5cd5f173acfd524e07c1cd69bc99585731a415ca2e5bce879997fe602b8 ;;
-        "Linux aarch64"|"Linux arm64")
-            arch=aarch64
-            sha=c8a8255009803036ba3def98a97a7134ee5a8ac5db048425e126fcf07f27ce1c ;;
-        *) printf 'Unsupported Linux host: %s\n' "$(uname -sm)" >&2; exit 1 ;;
-    esac
-    cache=${XDG_DATA_HOME:-"$HOME/.local/share"}/antenna/toolchains
-    install_dir="$cache/$tag-$arch"
-    cc="$install_dir/bin/xtensa-esp32s3-elf-gcc"
-    if [ ! -e "$install_dir" ]; then
-        mkdir -p -- "$cache"
-        stage=$(mktemp -d -- "$cache/.install.XXXXXXXX")
-        trap 'rm -rf -- "$stage"' 0
-        trap 'exit 1' HUP INT TERM
-        archive=xtensa-esp-elf-${tag#esp-}-$arch-linux-gnu.tar.xz
-        release=https://github.com/espressif/crosstool-NG/releases/download
-        curl --fail --location --retry 3 --output "$stage/$archive" "$release/$tag/$archive"
-        (cd "$stage" && printf '%s  %s\n' "$sha" "$archive" | sha256sum --check -)
-        tar -xJf "$stage/$archive" -C "$stage"
-        has_toolchain "$stage/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc" || {
-            echo "Compiler or strip in the downloaded archive failed the version check" >&2; exit 1;
-        }
-        mv -Tn -- "$stage/xtensa-esp-elf" "$install_dir"
-    fi
-    has_toolchain "$cc" || {
-        printf 'Check the existing compiler and strip under %s\n' "$install_dir" >&2; exit 1;
-    }
-fi
-
-source_file=${ANTENNA_MODULE_SOURCE:-examples/button_rgb.c}
-python3 build.py --cc "$cc" --out build -- "$source_file"
-name=${source_file##*/}
-elf=build/${name%.c}.app.elf
-wc -c -- "$elf"
-sha256sum -- "$elf"
-)
+```text
+python build.py examples/button_rgb.c
+python build.py peripherals/st7789.c
+python build.py peripherals/cam12_probe.c
 ```
 
-To build both bundled samples in an activated ESP-IDF v6.1.1 shell, run `python build.py`. The build script accepts `--cc /path/to/xtensa-esp32s3-elf-gcc` and `--out DIRECTORY`.
-
-Call `prepare_upload(kind="elf")` with the file size, SHA-256 and profile. PUT the file to the returned URL using the upload bearer token, then pass the resulting artifact ID to `deploy_module`. A successful deployment publishes the program's registered capabilities through `inspect_device`.
+Use `--cc` for a compiler outside PATH. To link sources together and retain debug information use `python build.py --name my_app --debug main.c driver.c`. Upload the stripped `.app.elf` from the output directory and keep its matching `.debug.elf` locally. Check the device-reported compatibility tuple, byte count and SHA-256 with `prepare_upload`. Deploy using the observed active deployment and inventory revision.
 
 ## Write a module
 
-Include `include/antenna_host.h`. The entry point is `int app_main(int argc, char **argv)`. Register one `antenna_module_t` before the entry point returns. Set `abi_version`, `struct_size`, a JSON capabilities manifest, and the synchronous callbacks. A successful initialization returns zero. Keep mutable application state in the module's static storage. The firmware copies the callback table, keeps the ELF resident, and runs callbacks serially on an application task.
+Include `antenna_host.h` and register a callback table and manifest in `app_main`. The worker serializes module callbacks. Read invocation inputs while the handler is running. Use `antenna_output` for binary results, `antenna_emit` for events and `antenna_channel_send` for frames. Native worker tasks can communicate back to this thread using queues. `antenna_finish()` requests normal completion after the current callback returns.
 
-- The manifest's `operations` array describes each named operation and its JSON input and output schemas. A handler uses `antenna_arguments_json` to read the entire JSON object or `antenna_arg_i32` to inspect a single integer field. Publish the result with `antenna_return_json` and an optional completed binary output with `antenna_output`. Report a diagnostic with `antenna_fail`.
-- The optional `tick` callback receives the board's wrapping millisecond uptime. Use differences of unsigned timestamps for intervals. Emit a physical event with `antenna_emit`. The host copies accepted events into its bounded delivery queue.
-- Declare streams in `channels`. A channel callback receives open, data and close notifications. Emit outbound frames through `antenna_channel_send`. Input buffers are borrowed until the callback returns. Copy bytes that must outlive the call.
-- Return promptly from callbacks. The host guards module execution with a five-second recovery timer. Release module resources in `stop` before returning zero. The host then releases its peripheral handles and frees the ELF. A cold boot starts the resident firmware.
+Use the matching IDF declarations and the exported symbols in `exports.def`. Application code can also implement its own drivers, access SoC registers, or link compatible PIC sources into the ELF. PSRAM-resident module code requires the flash cache and cannot serve an interrupt that must run while caches are disabled. Release peripherals, wait for DMA and join worker tasks in `stop`. Returning a failure requests controlled recovery.
 
-The exported host symbols are the `antenna_*` functions declared in the public header, plus the four freestanding memory operations `memcpy`, `memmove`, `memset` and `memcmp`. The device inventory identifies the button and LED available through this firmware revision. Native modules execute with the privilege of their trusted device owner.
+A new module qualifies for Flash after 30 seconds of healthy execution or its own successful completion. An ordinary restart can restore it offline. An explicit stop suppresses restoration, and an attributed module crash leaves the base firmware available for diagnosis and manual rollback.
 
 ## Exercise the samples
 
@@ -96,7 +38,7 @@ On the `board_io` duplex channel, send exactly three unsigned bytes in red, gree
 
 The loader relocates the compiled module and resolves its host symbols when the board activates it. [ESP ELF Loader 2.1.0 reference](https://components.espressif.com/components/espressif/elf_loader/versions/2.1.0/readme)
 
-## Appendix: build with Docker
+## Docker build appendix
 
 From the extracted SDK root, the pinned ESP-IDF v6.1.1 image can build both bundled samples into the mounted `build/` directory. [Espressif container guide](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/api-guides/tools/idf-docker-image.html)
 
