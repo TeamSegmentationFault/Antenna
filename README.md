@@ -20,7 +20,7 @@ Connect the MCP client at `https://mcp.tongji.sh` or `https://mcp.tongji.sh/mcp`
 
 ## Deploy the Relay on Linux
 
-Run the published Relay image with Docker Compose behind a host Nginx. The image supports AMD64 and ARM64 and includes the SDK used by MCP clients. The [deployment guide](docs/cloud-deployment.md) covers Arch Linux setup, production TLS, a temporary development proxy, and data migration.
+Run the published Relay image with Docker Compose behind a host Nginx. The image supports AMD64 and ARM64 and includes the SDK used by MCP clients. [Upgrade an existing Relay to v0.2.0](docs/cloud-deployment.md#upgrade-an-existing-relay-from-v012-to-v020) · [New installation and Nginx setup](docs/cloud-deployment.md#install-a-new-production-relay-on-arch-linux)
 
 ## Run the Windows LAN demo
 

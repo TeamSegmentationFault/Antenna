@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The deployment guide now walks existing v0.1.2 installations through the v0.2.0 upgrade, including the image pin, optional demo password and running version checks.
+
 ## 0.2.0 - 2026-12-06
 
 Agents can discover boards and Skills from the Relay's HTTPS origin, build native modules on Linux, macOS or Windows, and drive an ST7789 display and CAM12 camera, microphone and speaker. The ESP32-S3 can restart a healthy module offline and report the cause of a module crash.
