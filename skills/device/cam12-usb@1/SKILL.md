@@ -6,6 +6,12 @@ Build `python build.py peripherals/cam12_probe.c` from the SDK and invoke `read_
 
 Build `python build.py --debug peripherals/cam12_media.c`, deploy and call `media_info`. Use `capture_photo` for one image, `record_audio` with `{"duration_ms":500}` for a short WAV, or `play_audio` with a matching PCM WAV uploaded as a deployment input. Use `read_output` for returned media. Small images appear as MCP image content, and large results supply a download ticket.
 
+For longer playback upload the verified WAV, call `start_playback` with its input ID, and poll `playback_status` until completion. Wait for the board's persistence state to become `confirmed` before timing a continuous sweep. Flash programming can delay servicing isochronous USB transfers. Check the completed frame count and dropped packets. On the tested unit `get_speaker_level` reported an initial gain of −37 dB. The UAC volume unit is 1/256 dB. Set a moderate supported gain with `set_speaker_level`, for example `{"volume_db256":-4608}` for −18 dB.
+
+For speech, call `start_recording` with `{"duration_ms":12000}`, poll `recording_status` and fetch the WAV with `read_recording` and `read_output`. The module retains one completed recording in PSRAM until the next recording or unload. Process the returned PCM on the agent host. The device reports the number of captured frames and isochronous packet losses.
+
+On the matching rear layout with the four-pin USB socket at the lower right, the lower-left two-pin socket is labelled OUT+ / OUT− for the speaker. The microphone uses the upper-right socket. Check the markings on the actual assembly before applying power. [Rear silkscreen photo](https://i.ebayimg.com/images/g/QYMAAeSwvuBqs4tb/s-l1600.webp)
+
 | Operation | Negotiation and evidence |
 | --- | --- |
 | Single image | For UVC, choose an advertised MJPEG frame and interval, probe/commit the negotiated settings and select the matching streaming alternate setting. Accumulate payloads for one complete frame within `max_blob_bytes`, reject frame errors and return it through `antenna_output("image/jpeg", ...)`. Download via `read_output` and decode the actual JPEG. |

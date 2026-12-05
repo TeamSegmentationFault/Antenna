@@ -2,6 +2,8 @@
  * native host library. A single Antenna worker pumps both event handlers. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include "antenna_host.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -18,6 +20,7 @@ static int ep0_mps = 64;
 static slot ctrl, slots[URBS];
 static media_endpoint ep;
 static media_formats formats;
+static speaker_feature speaker_controls;
 static enum action action;
 static int64_t deadline;
 static char problem[150];
@@ -29,6 +32,19 @@ static uint8_t bulk_flags;
 static int fid = -1;
 static bool lost, complete;
 static pcm_input playback;
+enum audio_state { NEVER_STARTED, RUNNING, FINISHED, FAILED, CANCELLED };
+typedef struct {
+    _Atomic unsigned state, frames, drops;
+    unsigned total;
+    char error[sizeof problem];
+} audio_session;
+static audio_session player, recorder, *background;
+static pthread_t audio_thread;
+static bool audio_joinable;  /* Only the Antenna worker reads/writes this. */
+static _Atomic unsigned cancel_audio;
+static uint8_t *player_pcm;
+static uint8_t *recorded_wav;
+static size_t recorded_size;
 
 static int fail(const char *where, int error)
 {
@@ -54,8 +70,10 @@ static void device_event(const usb_host_client_event_msg_t *e, void *unused)
         const usb_device_desc_t *desc;
         gone = false;
         if (!usb_host_get_device_descriptor(device, &desc)) ep0_mps = desc->bMaxPacketSize0;
-        if (!usb_host_get_active_config_descriptor(device, &cfg))
+        if (!usb_host_get_active_config_descriptor(device, &cfg)) {
             formats = read_formats((const uint8_t *)cfg, cfg->wTotalLength);
+            speaker_controls = find_speaker_feature((const uint8_t *)cfg, cfg->wTotalLength, formats.speaker);
+        }
     }
 }
 
@@ -69,6 +87,11 @@ static void pump(TickType_t ticks)
 static void tick(uint32_t ignored)
 {
     (void)ignored;
+    if (audio_joinable) {
+        if (atomic_load(&background->state) == RUNNING || pthread_join(audio_thread, NULL)) return;
+        audio_joinable = false;
+        background = NULL;
+    }
     pump(0);
     if (gone && !claimed && !ctrl.pending && device && usb_host_device_close(client, device) == ESP_OK) {
         device = NULL;
@@ -98,7 +121,7 @@ static int control(unsigned type, unsigned request, unsigned value, unsigned ind
     if (t->status != USB_TRANSFER_STATUS_COMPLETED) {
         if (!problem[0]) snprintf(problem, sizeof problem, "EP0 %02x:%02x value=%04x index=%04x status=%d",
                                   type, request, value, index, t->status);
-        return -1;
+        return t->status == USB_TRANSFER_STATUS_STALL ? 1 : -1;
     }
     if (input && len) {
         if (t->actual_num_bytes < (int)(8 + len)) return fail("Short EP0 response", t->actual_num_bytes);
@@ -252,7 +275,7 @@ static void fill_speaker(slot *s)
             for (unsigned c = 0; c < channels; c++) {
                 int16_t value = 0;
                 if (sequence < out_frames) {
-                    unsigned index = (uint64_t)sequence * playback.rate / rate;
+                    unsigned index = playback.rate == rate ? sequence : (uint64_t)sequence * playback.rate / rate;
                     value = sample_at(index, c);
                 }
                 put16(p, (uint16_t)value); p += 2;
@@ -281,7 +304,7 @@ static int stream(unsigned bulk_len)
 {
     for (unsigned i = 0; i < URBS; i++) {
         slot *s = &slots[i];
-        int packets = ep.type == BULK ? 0 : ISO_PACKETS;
+        int packets = ep.type == BULK ? 0 : background == &recorder ? 24 : ISO_PACKETS;
         unsigned bytes = packets ? (unsigned)(ep.mps * packets) : bulk_len;
         if (usb_host_transfer_alloc(bytes, packets, &s->transfer)) return fail("USB stream DMA allocation", bytes);
         usb_transfer_t *t = s->transfer;
@@ -291,7 +314,7 @@ static int stream(unsigned bulk_len)
         if (submit(s)) return -1;
     }
     unsigned next = 0;
-    while (!complete && !gone && esp_timer_get_time() < deadline) {
+    while (!complete && !gone && !atomic_load(&cancel_audio) && esp_timer_get_time() < deadline) {
         pump(1);
         for (unsigned queued = 0; queued < URBS && !complete; queued++) {
             slot *s = &slots[next];
@@ -304,13 +327,24 @@ static int stream(unsigned bulk_len)
             for (int i = 0; i < t->num_isoc_packets && !complete; i++) {
                 usb_isoc_packet_desc_t packet = t->isoc_packet_desc[i];
                 if (packet.status != USB_TRANSFER_STATUS_COMPLETED) {
+                    drops++;
                     if (action == PLAY) return fail("USB speaker did not accept an isochronous packet", packet.status);
-                    drops++; lost = true;
+                    if (background == &recorder) return fail("USB microphone skipped an isochronous packet", packet.status);
+                    lost = true;
+                } else if (action == PLAY && packet.actual_num_bytes != packet.num_bytes) {
+                    drops++;
+                    return fail("Short USB speaker packet", packet.actual_num_bytes);
+                } else if (action == RECORD && packet.actual_num_bytes % (2 * formats.mic.channels)) {
+                    drops++;
+                    return fail("Misaligned USB microphone packet", packet.actual_num_bytes);
                 } else if (action != PLAY && packet.actual_num_bytes)
                     receive_packet(t->data_buffer + offset, packet.actual_num_bytes);
                 offset += packet.num_bytes;
             }
-            if (action == PLAY) { played += s->frames; complete = played == out_frames; }
+            if (action == PLAY) {
+                played += s->frames; complete = played == out_frames;
+            }
+            if (background) atomic_store(&background->frames, action == PLAY ? played : used / (2 * formats.mic.channels));
             if (!complete && submit(s)) return -1;
             next = (next + 1) % URBS;
         }
@@ -353,6 +387,12 @@ static int release_stream(void)
 
 static int stop(void)
 {
+    if (audio_joinable) {
+        atomic_store(&cancel_audio, 1);
+        if (pthread_join(audio_thread, NULL)) return -1;
+        audio_joinable = false;
+        background = NULL;
+    }
     if (release_stream()) return -1;
     if (device && usb_host_device_close(client, device)) return -1;
     device = NULL;
@@ -371,6 +411,7 @@ static int stop(void)
         installed = false;
     }
     free(frame); frame = NULL;
+    free(recorded_wav); recorded_wav = NULL; recorded_size = 0;
     return 0;
 }
 
@@ -403,8 +444,171 @@ static int media_info(void)
     return antenna_return_json(json);
 }
 
+enum { UNKNOWN_LEVEL = INT32_MIN, MUTE_CONTROL = 1, VOLUME_CONTROL = 2 };
+
+static int read_feature(unsigned request, unsigned selector, int channel)
+{
+    if (channel < 0 || problem[0]) return UNKNOWN_LEVEL;
+    uint8_t bytes[2];
+    unsigned len = selector == MUTE_CONTROL ? 1 : 2;
+    unsigned index = (speaker_controls.unit << 8) | speaker_controls.interface;
+    int rc = control(0xa1, request, (selector << 8) | channel, index, bytes, len);
+    if (rc == 1) problem[0] = 0;  /* Optional GET stalled. Its value is unknown. */
+    if (rc) return UNKNOWN_LEVEL;
+    return len == 1 ? bytes[0] : (int16_t)u16(bytes);
+}
+
+static const char *level_json(int value, char *out)
+{
+    if (value == UNKNOWN_LEVEL) return "null";
+    snprintf(out, 16, "%d", value);
+    return out;
+}
+
+static int speaker_level(bool update)
+{
+    speaker_feature f = speaker_controls;
+    if (!f.unit) return update ? antenna_fail("No playback Feature Unit on the active USB audio path") :
+                                 antenna_return_json("{\"supported\":false}");
+    int low = read_feature(0x82, VOLUME_CONTROL, f.volume_channel);
+    int high = read_feature(0x83, VOLUME_CONTROL, f.volume_channel);
+    int step = read_feature(0x84, VOLUME_CONTROL, f.volume_channel);
+    if (update && !problem[0]) {
+        int32_t mute = 0, volume = 0;
+        bool has_mute = antenna_arg_i32("muted", &mute) == 0;
+        bool has_volume = antenna_arg_i32("volume_db256", &volume) == 0;
+        if (has_mute == has_volume) fail("Supply exactly one of muted or volume_db256", -1);
+        else if (has_mute && (f.mute_channel < 0 || (mute != 0 && mute != 1))) fail("Unsupported mute setting", mute);
+        else if (has_volume && (f.volume_channel < 0 || low == UNKNOWN_LEVEL || high == UNKNOWN_LEVEL ||
+                 volume < low || volume > high || volume < -96 * 256 || volume > 0 ||
+                 (step > 0 && (volume - low) % step))) fail("Volume outside device limits or step", volume);
+        else {
+            uint8_t bytes[2];
+            put16(bytes, has_mute ? mute : volume);
+            unsigned selector = has_mute ? (MUTE_CONTROL << 8) | f.mute_channel :
+                                           (VOLUME_CONTROL << 8) | f.volume_channel;
+            control(0x21, 1, selector, (f.unit << 8) | f.interface, bytes, has_mute ? 1 : 2);
+        }
+    }
+    int mute = read_feature(0x81, MUTE_CONTROL, f.mute_channel);
+    int volume = read_feature(0x81, VOLUME_CONTROL, f.volume_channel);
+    if (release_stream() || problem[0]) return antenna_fail(problem);
+    char json[320], values[4][16];
+    snprintf(json, sizeof json, "{\"supported\":true,\"control_interface\":%d,\"feature_unit\":%d,"
+             "\"mute_channel\":%d,\"volume_channel\":%d,\"muted\":%s,\"volume_db256\":%s,"
+             "\"min_db256\":%s,\"max_db256\":%s,\"step_db256\":%s}",
+             f.interface, f.unit, f.mute_channel, f.volume_channel, mute == 0 ? "false" : mute == 1 ? "true" : "null",
+             level_json(volume, values[0]), level_json(low, values[1]), level_json(high, values[2]), level_json(step, values[3]));
+    return antenna_return_json(json);
+}
+
+static int audio_status(const audio_session *session)
+{
+    static const char *const states[] = {"idle", "", "completed", "failed", "cancelled"};
+    unsigned state = atomic_load(&session->state);
+    bool recording = session == &recorder;
+    const char *label = state == RUNNING ? (recording ? "recording" : "playing") : states[state];
+    char json[360];
+    /* USB diagnostic text is generated locally from fixed messages and integers. */
+    snprintf(json, sizeof json, "{\"state\":\"%s\",\"%s\":%u,\"total_frames\":%u,"
+             "\"dropped_packets\":%u,\"error\":\"%s\"}", label, recording ? "recorded_frames" : "playback_frames",
+             atomic_load(&session->frames), session->total, atomic_load(&session->drops), state == FAILED ? session->error : "");
+    return antenna_return_json(json);
+}
+
+static void *stream_in_background(void *unused)
+{
+    (void)unused;
+    bool recording = background == &recorder;
+    pcm_format mode = recording ? formats.mic : formats.speaker;
+    deadline = esp_timer_get_time() + 2000000;
+    int rc = open_audio(mode);
+    if (!rc) {
+        deadline = esp_timer_get_time() + 2000000 + (int64_t)background->total * 1000000 / mode.rate;
+        rc = stream(0);
+    }
+    if (release_stream()) rc = -1;
+    if (recording && !rc && !atomic_load(&cancel_audio)) {
+        wav_header(frame, used, mode.rate, mode.channels);
+        recorded_wav = frame; recorded_size = used + 44; frame = NULL;
+    }
+    free(frame); frame = NULL;
+    free(player_pcm); player_pcm = NULL;
+    playback = (pcm_input){0}; action = IDLE;
+    atomic_store(&background->drops, drops);
+    snprintf(background->error, sizeof background->error, "%s", problem);
+    atomic_store(&background->state, atomic_load(&cancel_audio) ? CANCELLED : rc ? FAILED : FINISHED);
+    return NULL;
+}
+
+static int start_audio_thread(audio_session *session)
+{
+    background = session;
+    atomic_store(&session->frames, 0); atomic_store(&session->drops, 0);
+    atomic_store(&cancel_audio, 0); atomic_store(&session->state, RUNNING);
+    /* Both the native USB library and its client callback run on this stack. */
+    const pthread_attr_t attr = {.detachstate = PTHREAD_CREATE_JOINABLE, .stacksize = 6144};
+    if (pthread_create(&audio_thread, &attr, stream_in_background, NULL)) {
+        free(player_pcm); player_pcm = NULL;
+        free(frame); frame = NULL;
+        background = NULL; action = IDLE;
+        snprintf(session->error, sizeof session->error, "USB worker creation failed");
+        atomic_store(&session->state, FAILED);
+        return antenna_fail(session->error);
+    }
+    audio_joinable = true;
+    return audio_status(session);
+}
+
+static int start_recording(void)
+{
+    int32_t duration = 10000;
+    if (antenna_arg_i32("duration_ms", &duration)) duration = 10000;
+    if (duration < 100 || duration > 12000) return antenna_fail("duration_ms must be 100..12000");
+    pcm_format mode = formats.mic;
+    if (!mode.rate || !mode.channels) return antenna_fail("No USB microphone available");
+    unsigned frames = (mode.rate * duration) / 1000;
+    capacity = frames * mode.channels * 2;
+    if (capacity + 44 > 1024 * 1024) return antenna_fail("WAV exceeds the 1 MiB output limit");
+    frame = heap_caps_malloc(capacity + 44, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!frame) return antenna_fail("Cannot allocate private recording buffer");
+    free(recorded_wav); recorded_wav = NULL; recorded_size = 0;
+    recorder.total = frames; action = RECORD;
+    return start_audio_thread(&recorder);
+}
+
+static int start_playback(const antenna_buffer_t *input)
+{
+    if (!parse_wav(input->data, input->size, 30, &playback))
+        return antenna_fail("Supply up to 30 seconds of PCM16 LE WAV at 8 to 48 kHz, mono or stereo");
+    if (!formats.speaker.rate) return antenna_fail("No USB speaker available");
+    unsigned frames = (uint64_t)playback.frames * formats.speaker.rate / playback.rate;
+    if (!frames) return antenna_fail("WAV is too short");
+    size_t bytes = playback.frames * playback.channels * 2;
+    player_pcm = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!player_pcm) return antenna_fail("Cannot allocate private playback PCM");
+    /* Antenna frees the input as soon as this invocation returns. */
+    memcpy(player_pcm, playback.data, bytes); playback.data = player_pcm;
+    action = PLAY; out_frames = player.total = frames;
+    return start_audio_thread(&player);
+}
+
 static int invoke(const char *name, const antenna_buffer_t *inputs, size_t count)
 {
+    if (!strcmp(name, "playback_status") && !count) return audio_status(&player);
+    if (!strcmp(name, "recording_status") && !count) return audio_status(&recorder);
+    if (audio_joinable) {
+        if (atomic_load(&background->state) == RUNNING) return antenna_fail("USB audio transfer is in progress");
+        if (pthread_join(audio_thread, NULL)) return antenna_fail("USB worker join failed");
+        audio_joinable = false;
+        background = NULL;
+    }
+    if (!strcmp(name, "read_recording") && !count) {
+        if (!recorded_wav || atomic_load(&recorder.state) != FINISHED)
+            return antenna_fail("No completed microphone recording");
+        if (antenna_output("audio/wav", recorded_wav, recorded_size)) return antenna_fail("Cannot publish recording");
+        return audio_status(&recorder);
+    }
     if (!strcmp(name, "media_info")) return media_info();
     if (!device || gone) return antenna_fail("No USB camera enumerated");
     if (claimed || ctrl.pending) return antenna_fail("Previous USB resources require stop/recovery");
@@ -414,6 +618,10 @@ static int invoke(const char *name, const antenna_buffer_t *inputs, size_t count
     bulk_received = bulk_payload = 0;
     fid = -1; lost = complete = false; playback = (pcm_input){0};
     deadline = esp_timer_get_time() + 3200000;
+    if (!strcmp(name, "start_recording") && !count) return start_recording();
+    if (!strcmp(name, "start_playback") && count == 1) return start_playback(inputs);
+    if (!count && !strcmp(name, "get_speaker_level")) return speaker_level(false);
+    if (!count && !strcmp(name, "set_speaker_level")) return speaker_level(true);
     if (!strcmp(name, "capture_photo") && !count) {
         action = PHOTO;
         capacity = formats.video.kind == YUY2 ? formats.video.width * formats.video.height * 2U : MAX_JPEG;
@@ -428,7 +636,7 @@ static int invoke(const char *name, const antenna_buffer_t *inputs, size_t count
         frame = heap_caps_malloc(44 + capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         rc = frame ? open_audio(formats.mic) : fail("Audio buffer allocation", capacity);
     } else if (!strcmp(name, "play_audio") && count == 1) {
-        if (!parse_wav(inputs[0].data, inputs[0].size, &playback))
+        if (!parse_wav(inputs[0].data, inputs[0].size, 2, &playback))
             return antenna_fail("Supply up to two seconds of PCM16 LE WAV, 8–48 kHz, mono or stereo");
         action = PLAY;
         out_frames = (uint64_t)playback.frames * formats.speaker.rate / playback.rate;
@@ -459,9 +667,20 @@ int app_main(int argc, char **argv)
     static const char manifest[] = "{\"operations\":["
         OP("media_info", "Read actual supported USB media modes", NONE) ","
         OP("capture_photo", "Capture one UVC MJPEG or YUY2 still", NONE) ","
+        OP("get_speaker_level", "Read playback mute and volume in 1/256 dB; null means unavailable", NONE) ","
+        OP("set_speaker_level", "Set playback mute or bounded device volume and read back available controls",
+           "{\"type\":\"object\",\"minProperties\":1,\"maxProperties\":1,\"properties\":{"
+           "\"muted\":{\"type\":\"integer\",\"enum\":[0,1]},\"volume_db256\":{\"type\":\"integer\",\"minimum\":-24576,\"maximum\":0}},"
+           "\"additionalProperties\":false}") ","
         OP("record_audio", "Capture PCM16 WAV from the USB microphone",
            "{\"type\":\"object\",\"properties\":{\"duration_ms\":{\"type\":\"integer\",\"minimum\":100,\"maximum\":1500}},\"additionalProperties\":false}") ","
-        OP("play_audio", "Send a PCM16 WAV input to the USB speaker", NONE) "],\"channels\":[]}";
+        OP("start_recording", "Start a continuous PCM16 microphone recording, default ten seconds",
+           "{\"type\":\"object\",\"properties\":{\"duration_ms\":{\"type\":\"integer\",\"minimum\":100,\"maximum\":12000}},\"additionalProperties\":false}") ","
+        OP("recording_status", "Read the microphone recording state and frame count", NONE) ","
+        OP("read_recording", "Return the last completed recording as WAV", NONE) ","
+        OP("play_audio", "Send a PCM16 WAV input to the USB speaker", NONE) ","
+        OP("start_playback", "Start one continuous PCM16 WAV up to 30 seconds; takes one binary input", NONE) ","
+        OP("playback_status", "Read the USB playback state and completed frame count", NONE) "],\"channels\":[]}";
     const antenna_module_t module = {.abi_version = ANTENNA_ABI_VERSION, .struct_size=sizeof module,
         .manifest_json=manifest, .invoke=invoke, .tick=tick, .stop=stop};
     int rc = antenna_register(&module);

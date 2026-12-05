@@ -19,9 +19,13 @@ typedef struct {
 
 typedef struct {
     media_endpoint ep;
-    unsigned rate, channels;
+    unsigned rate, channels, terminal;
     bool set_frequency, fixed_frequency;
 } pcm_format;
+
+typedef struct {
+    int interface, unit, mute_channel, volume_channel;
+} speaker_feature;
 
 typedef struct {
     video_format video;
@@ -64,7 +68,7 @@ static media_formats read_formats(const uint8_t *config, size_t length)
     media_formats f = {0};
     int cls = 0, sub = 0, protocol = 0, interface = 0, alternate = 0;
     int uv_kind = 0, uv_format = 0, video_ep = 0, version = 0x100;
-    unsigned rate = 0, channels = 0;
+    unsigned rate = 0, channels = 0, terminal = 0;
     bool pcm = false, fixed_frequency = false;
     pcm_format *current_audio = NULL;
     for (size_t i = 0; i + 2 <= length;) {
@@ -74,7 +78,7 @@ static media_formats read_formats(const uint8_t *config, size_t length)
         i += n;
         if (d[1] == 4 && n >= 9) {
             interface = d[2]; alternate = d[3]; cls = d[5]; sub = d[6]; protocol = d[7];
-            rate = channels = 0;
+            rate = channels = terminal = 0;
             pcm = fixed_frequency = false; current_audio = NULL; uv_kind = 0;
         } else if (d[1] == 0x24 && n >= 3 && cls == CLASS_VIDEO) {
             if (sub == 1 && d[2] == 1 && n >= 5) version = u16(d + 3);
@@ -100,7 +104,9 @@ static media_formats read_formats(const uint8_t *config, size_t length)
                     (int)w, (int)h, video_ep, version, interval};
             }
         } else if (cls == CLASS_AUDIO && sub == 2 && protocol == 0) {
-            if (d[1] == 0x24 && n >= 7 && d[2] == 1) pcm = u16(d + 5) == 1;
+            if (d[1] == 0x24 && n >= 7 && d[2] == 1) {
+                pcm = u16(d + 5) == 1; terminal = d[3];
+            }
             if (d[1] == 0x24 && n >= 8 && d[2] == 2) {
                 rate = pcm_rate(d, n); channels = d[4]; fixed_frequency = d[7] == 1;
             }
@@ -112,7 +118,7 @@ static media_formats read_formats(const uint8_t *config, size_t length)
                 pcm_format *mode = d[2] & 0x80 ? &f.mic : &f.speaker;
                 if (mode->rate && rate_score(mode->rate) <= rate_score(rate)) continue;
                 *mode = (pcm_format){{interface, alternate, d[2], ISOCHRONOUS, (int)mps, d[6]},
-                                     rate, channels, false, fixed_frequency};
+                                     rate, channels, terminal, false, fixed_frequency};
                 current_audio = mode;
             }
             if (current_audio && d[1] == 0x25 && n >= 4 && d[2] == 1)
@@ -120,6 +126,42 @@ static media_formats read_formats(const uint8_t *config, size_t length)
         }
     }
     return f;
+}
+
+/* Match the playback streaming terminal to its attached Feature Unit within
+ * the AudioControl collection. A microphone can expose identical selectors. */
+static speaker_feature find_speaker_feature(const uint8_t *config, size_t length, pcm_format speaker)
+{
+    speaker_feature result = {.mute_channel = -1, .volume_channel = -1};
+    bool audio_control = false, in_collection = false;
+    int interface = 0;
+    for (size_t i = 0; speaker.terminal && i + 2 <= length;) {
+        const uint8_t *d = config + i;
+        unsigned n = d[0];
+        if (n < 2 || n > length - i) break;
+        i += n;
+        if (d[1] == 4 && n >= 9) {
+            interface = d[2];
+            audio_control = d[5] == CLASS_AUDIO && d[6] == 1 && d[7] == 0;
+            in_collection = false;
+        } else if (audio_control && d[1] == 0x24 && n >= 8) {
+            if (d[2] == 1 && n >= 8U + d[7])
+                in_collection = memchr(d + 8, speaker.ep.interface, d[7]) != NULL;
+            if (!in_collection || d[2] != 6 || d[4] != speaker.terminal || !d[5]) continue;
+            unsigned fields = (n - 7) / d[5];
+            if (!fields) continue;
+            result.interface = interface; result.unit = d[3];
+            /* Prefer master. For mono playback the sole physical channel
+             * also controls the entire signal when master lacks a selector. */
+            for (unsigned channel = 0; channel < fields && channel <= (speaker.channels == 1); channel++) {
+                unsigned mask = d[6 + channel * d[5]];
+                if ((mask & 1) && result.mute_channel < 0) result.mute_channel = channel;
+                if ((mask & 2) && result.volume_channel < 0) result.volume_channel = channel;
+            }
+            break;
+        }
+    }
+    return result;
 }
 
 static media_endpoint video_endpoint(const uint8_t *config, size_t length, video_format v, uint32_t payload)
@@ -155,7 +197,7 @@ static void wav_header(uint8_t *w, unsigned bytes, unsigned rate, unsigned chann
 
 typedef struct { const uint8_t *data; unsigned frames, channels, rate; } pcm_input;
 
-static bool parse_wav(const uint8_t *buf, size_t size, pcm_input *in)
+static bool parse_wav(const uint8_t *buf, size_t size, unsigned max_seconds, pcm_input *in)
 {
     if (size < 44 || memcmp(buf, "RIFF", 4) || memcmp(buf + 8, "WAVE", 4) ||
         u32(buf + 4) < 36 || u32(buf + 4) > size - 8) return false;
@@ -172,7 +214,7 @@ static bool parse_wav(const uint8_t *buf, size_t size, pcm_input *in)
         } else if (!memcmp(chunk, "data", 4) && in->channels) {
             in->frames = n / (2 * in->channels);
             in->data = buf + i;
-            return in->frames && in->frames <= in->rate * 2 && n == in->frames * 2 * in->channels;
+            return in->frames && in->frames <= in->rate * max_seconds && n == in->frames * 2 * in->channels;
         }
         i += n + (n & 1);
     }

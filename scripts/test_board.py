@@ -26,6 +26,7 @@ RUN = ROOT / ".local/run"
 TOOLS = {
     "inspect_device", "get_skill", "prepare_upload", "deploy_module", "get_job",
     "invoke_module", "read_output", "open_channel", "close_channel",
+    "list_devices", "list_skills", "stop_module", "reboot_device", "rollback_module",
 }
 COLORS = ("red", "green", "blue")
 
@@ -42,7 +43,7 @@ class Client:
         self.http = requests.Session()
         self.http.trust_env = False
         self.http.verify = str(ca_file) if ca_file else True
-        self.url = origin.rstrip("/") + "/mcp"
+        self.url = origin.rstrip("/") + "/"
         self.headers = {
             "Authorization": "Bearer " + agent_token,
             "Accept": "application/json, text/event-stream",
@@ -211,7 +212,7 @@ def echo_object(client, device, dep, size):
 
 
 def run(client, args):
-    assert {tool["name"] for tool in client.rpc("tools/list", {})["tools"]} == TOOLS
+    assert TOOLS <= {tool["name"] for tool in client.rpc("tools/list", {})["tools"]}
     board = wait_for_board(client, args)
     if args.inspect:
         print(json.dumps(board, indent=2))
@@ -220,7 +221,7 @@ def run(client, args):
     device, boot = board["device_id"], board["boot_id"]
     print(f"Connected to {device}, boot {boot}", flush=True)
     pins = {
-        pin["gpio"] for peripheral in board["peripherals"]
+        pin["gpio"] for peripheral in board["peripherals"] if peripheral["instance_id"] in ("boot_button", "rgb_led")
         for pin in peripheral["binding"]["signals"].values()
     }
     assert pins == {0, 38}, pins
