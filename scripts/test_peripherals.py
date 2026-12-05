@@ -6,6 +6,7 @@ from html.parser import HTMLParser
 import io
 import json
 import math
+import os
 import struct
 import subprocess
 import sys
@@ -31,7 +32,10 @@ class DemoForm(HTMLParser):
 def select_peripherals(client, board, extra):
     cfg = json.loads((RUN / "relay.json").read_text(encoding="utf-8"))
     origin = cfg["ANTENNA_BASE_URL"]
-    auth = ("demo", cfg["ANTENNA_DEMO_PASSWORD"])
+    password = cfg.get("ANTENNA_DEMO_PASSWORD") or os.environ.get("ANTENNA_DEMO_PASSWORD")
+    if not password:
+        raise ValueError("Set ANTENNA_DEMO_PASSWORD for both the LAN Relay and its peripheral test client")
+    auth = ("demo", password)
     url = origin + "/_demo/peripherals"
     page = client.http.get(url, auth=auth, timeout=5)
     page.raise_for_status()

@@ -50,12 +50,13 @@ def record(client, millis, action):
         print("Recording started", status, flush=True)
         if action == "start":
             return
-    deadline = time.monotonic() + millis / 1000 + 8
+    # A separate fetch can follow a recording of any supported duration.
+    deadline = time.monotonic() + (12 if action == "fetch" else millis / 1000) + 8
     while time.monotonic() < deadline:
         state = call("recording_status")["value"]
         if state["state"] == "completed":
             break
-        if state["state"] == "failed":
+        if state["state"] in ("failed", "cancelled", "idle"):
             raise RuntimeError(state)
         time.sleep(.6)
     else:
@@ -63,8 +64,10 @@ def record(client, millis, action):
     raw = output_bytes(client, call("read_recording"))
     with wave.open(io.BytesIO(raw), "rb") as audio:
         rate, frames, channels = audio.getframerate(), audio.getnframes(), audio.getnchannels()
-        assert audio.getsampwidth() == 2 and frames == state["recorded_frames"]
-        assert channels == 1 and rate == 16000 and frames == rate * millis // 1000
+        assert audio.getsampwidth() == 2 and channels == 1 and rate == 16000
+        assert state["dropped_packets"] == 0 and frames == state["recorded_frames"] == state["total_frames"]
+        if action != "fetch":
+            assert frames == rate * millis // 1000
     path = RUN / ("cam12-speech-" + dt.datetime.now().strftime("%Y%m%d-%H%M%S") + ".wav")
     path.write_bytes(raw)
     print(path, frames, "frames,", state["dropped_packets"], "dropped packets,", hashlib.sha256(raw).hexdigest(), flush=True)

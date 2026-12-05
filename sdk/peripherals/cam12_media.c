@@ -1,5 +1,5 @@
-/* Agent-side UVC stills and UAC1 PCM. All USB requests use Espressif's public
- * native host library. A single Antenna worker pumps both event handlers. */
+/* Agent-side UVC stills and UAC1 PCM. The Antenna worker owns USB unless a
+ * background audio thread is running. Ownership transfers back after join. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -15,6 +15,7 @@ enum action { IDLE, PHOTO, RECORD, PLAY };
 typedef struct { usb_transfer_t *transfer; bool pending, done; unsigned frames; } slot;
 static usb_host_client_handle_t client;
 static usb_device_handle_t device;
+static uint8_t waiting_address;
 static bool installed, gone, claimed;
 static int ep0_mps = 64;
 static slot ctrl, slots[URBS];
@@ -64,16 +65,9 @@ static void device_event(const usb_host_client_event_msg_t *e, void *unused)
     (void)unused;
     if (e->event == USB_HOST_CLIENT_EVENT_DEV_GONE && device == e->dev_gone.dev_hdl) {
         gone = true;
-    } else if (e->event == USB_HOST_CLIENT_EVENT_NEW_DEV && !device &&
-               usb_host_device_open(client, e->new_dev.address, &device) == ESP_OK) {
-        const usb_config_desc_t *cfg;
-        const usb_device_desc_t *desc;
-        gone = false;
-        if (!usb_host_get_device_descriptor(device, &desc)) ep0_mps = desc->bMaxPacketSize0;
-        if (!usb_host_get_active_config_descriptor(device, &cfg)) {
-            formats = read_formats((const uint8_t *)cfg, cfg->wTotalLength);
-            speaker_controls = find_speaker_feature((const uint8_t *)cfg, cfg->wTotalLength, formats.speaker);
-        }
+    } else if (e->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
+        /* The old handle can still be draining when re-enumeration arrives. */
+        waiting_address = e->new_dev.address;
     }
 }
 
@@ -96,6 +90,21 @@ static void tick(uint32_t ignored)
     if (gone && !claimed && !ctrl.pending && device && usb_host_device_close(client, device) == ESP_OK) {
         device = NULL;
         formats = (media_formats){0};
+        speaker_controls = (speaker_feature){0};
+    }
+    if (!device && waiting_address) {
+        uint8_t address = waiting_address;
+        waiting_address = 0;
+        if (usb_host_device_open(client, address, &device) != ESP_OK) return;
+        const usb_config_desc_t *cfg;
+        const usb_device_desc_t *desc;
+        gone = false;
+        ep0_mps = 64;
+        if (!usb_host_get_device_descriptor(device, &desc)) ep0_mps = desc->bMaxPacketSize0;
+        if (!usb_host_get_active_config_descriptor(device, &cfg)) {
+            formats = read_formats((const uint8_t *)cfg, cfg->wTotalLength);
+            speaker_controls = find_speaker_feature((const uint8_t *)cfg, cfg->wTotalLength, formats.speaker);
+        }
     }
 }
 
