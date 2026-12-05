@@ -10,6 +10,9 @@
 #include "freertos/task.h"
 #include "private_provision.h"
 #if ANTENNA_PUBLIC_CA_BUNDLE
+#ifndef CONFIG_MBEDTLS_SSL_PROTO_TLS1_3
+#error "The production Relay requires TLS 1.3; regenerate the build sdkconfig from sdkconfig.defaults"
+#endif
 #include "esp_crt_bundle.h"
 #endif
 #include "relay_transport.h"
