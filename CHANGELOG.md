@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Agents can connect at the HTTPS origin, list devices and Skills, and read device snapshots and versioned Skill text using MCP resources.
+- A password-protected demo page persists optional peripheral declarations. The board confirms its applied inventory revision after boot, reconnect and edits. The onboard button and RGB LED are always present.
+- Added fixed wiring and native-module Skills for a 240 × 320 ST7789 SPI panel and a composite CAM12 USB camera, microphone and speaker. The SDK includes a panel test pattern, a USB descriptor reader and a module for UVC still images and UAC1 PCM recording and playback.
+- The CAM12 example supports background speech recording and WAV playback, reports frame counts and dropped packets, and exposes the speaker's hardware gain and mute controls. The demo guide uses −21 dB speaker gain on the tested board.
+- The v2 SDK supports agent-owned native drivers, multi-source modules and debug ELFs. The platform Skill links directly to Espressif's compiler for Linux, macOS and Windows. Existing v1 boards can still download their SDK.
+- New firmware qualifies healthy modules for two Flash slots and restores the current module on an ordinary boot. Guarded module stop, board reboot and manual rollback expose their progress as jobs. Board and job diagnostics identify the relevant deployment.
+
 ## 0.1.2 - 2026-12-06
 
 Agents can now build ESP32-S3 modules on AMD64 and ARM64 Linux using Espressif's standalone Xtensa toolchain. The board firmware connects to the production Relay over TLS 1.3, and a native Codex acceptance workflow exercises module deployment, binary transfers and duplex control on a physical board.

@@ -8,6 +8,8 @@ A trusted agent must reprogram one ESP32-S3-DevKitC-1 v1.1 N16R8 and exchange co
 
 ## Decisions
 
+ADR 0003 supersedes the original cold-boot and peripheral ownership decisions below for host ABI v2. [Native modules and declared peripherals](0003-native-modules-and-declared-inventory.md)
+
 - Run a Go Relay with Streamable HTTP MCP, SQLite and a persistent object directory. The device initiates WSS to the configured Relay. Public deployments supply an externally reachable HTTPS origin.
 - Authenticate the agent and device independently. The development board verifies a private LAN CA and the Relay address. Scope transfer credentials to the object or channel and its expiry.
 - Keep a successfully registered ELF and its callbacks resident in PSRAM until replacement. A cold boot brings up the base firmware with a new boot ID. The agent can redeploy an immutable artifact after reconnect.

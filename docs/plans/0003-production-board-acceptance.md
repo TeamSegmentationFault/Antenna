@@ -1,5 +1,7 @@
 # Production firmware and Codex MCP acceptance
 
+This document records the v1 acceptance procedure. V2 boards restore a healthy module after reset and use fresh activation IDs. [V2 acceptance plan](0005-native-peripherals-and-recovery.md)
+
 ## Firmware and device identity
 
 Build the ESP32-S3-DevKitC-1 v1.1 N16R8 firmware against ESP-IDF v6.1.1. The production profile uses station mode, the public certificate bundle, SNTP and `wss://mcp.tongji.sh/v1/device/ws`. The LAN profile uses the configured PEM and Relay URL. Preserve the N16R8 performance settings in both builds. Check that each profile selects its own build directory and trust source.

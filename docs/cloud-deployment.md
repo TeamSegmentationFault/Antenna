@@ -156,14 +156,16 @@ The Windows launcher continues to use `ANTENNA_TLS_MODE=direct` by default. It r
 
 Both profiles verify the TLS chain, hostname and validity dates after SNTP synchronization. The production listener requires TLS 1.3. Enable `CONFIG_MBEDTLS_SSL_PROTO_TLS1_3` in an existing build directory or use a fresh directory to apply the checked-in defaults. The board needs reachable DNS and outbound WSS. In the production environment file, supply `ANTENNA_DEVICE_ID`, `ANTENNA_DEVICE_TOKEN` and, for the agent client, `ANTENNA_AGENT_TOKEN`. An explicit production `ANTENNA_BASE_URL` must match `https://mcp.tongji.sh`. Provision the board with the device credential and supply the agent credential to Codex through its environment. Keep the provisioning files and firmware binaries containing device credentials private.
 
-In an activated ESP-IDF v6.1.1 PowerShell environment, build from the repository root. `-ProvisionFile` and `-RelayEnv` override the default input paths. Add `-FlashPort COM6` after confirming the connected board and its production device ID. The wrapper uses a separate build directory per profile.
+In an activated ESP-IDF v6.1.1 PowerShell environment, build from the repository root. `-ProvisionFile` and `-RelayEnv` override the default input paths. Use `python -m serial.tools.list_ports -v` to identify the USB-to-UART bridge and pass its port to `-FlashPort`. The wrapper uses a separate build directory per profile.
 
 ```powershell
 ./scripts/firmware-build.ps1 -RelayProfile production
 ./scripts/firmware-build.ps1 -RelayProfile lan -ProvisionFile .local/run/provision.json
 ```
 
-Set the MCP client's Streamable HTTP endpoint to the Relay's HTTPS origin followed by `/mcp`. Send the agent token in the Authorization bearer header. A connection check can discover the nine tools and call `inspect_device` and the board's peripheral skills. `online: false` means the Relay has a cached hello. `DEVICE_NOT_FOUND` for the configured ID means the Relay has no accepted snapshot. Fetching the platform skill creates a scoped SDK download ticket. Use its `download_token` to fetch the archive and verify its advertised SHA-256.
+Set the MCP client's Streamable HTTP endpoint to the Relay's HTTPS origin or its `/mcp` path. Send the agent bearer credential. Call `list_devices` and `list_skills` or use MCP resources for discovery. A provisioned device with no accepted hello has `inventory_known: false`. An offline device retains its last confirmed inventory. Fetch the platform Skill with `get_skill` for a scoped SDK download and verify its advertised SHA-256.
+
+For a demonstration, set `ANTENNA_DEMO_PASSWORD` to an independent secret in the Relay environment. Open `/_demo/peripherals` at the HTTPS origin and sign in as `demo`. Leave the variable empty to disable the page. SQLite stores the desired revision across restarts. Confirm the applied revision before invoking hardware. Stop the running module in the page to enable editing. GPIO assignments come from the board profile. Production rollout starts with the updated Relay, followed by the firmware and matching module SDK.
 
 Follow the [production board acceptance plan](plans/0003-production-board-acceptance.md) for the authorized live run on `mcp.tongji.sh`. Run `scripts/test-compose.sh` in a separate Compose project with its disposable volume. The smoke test attaches a simulated board under a test identity and recreates the container.
 

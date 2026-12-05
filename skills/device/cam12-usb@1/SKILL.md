@@ -6,7 +6,9 @@ Build `python build.py peripherals/cam12_probe.c` from the SDK and invoke `read_
 
 Build `python build.py --debug peripherals/cam12_media.c`, deploy and call `media_info`. Use `capture_photo` for one image, `record_audio` with `{"duration_ms":500}` for a short WAV, or `play_audio` with a matching PCM WAV uploaded as a deployment input. Use `read_output` for returned media. Small images appear as MCP image content, and large results supply a download ticket.
 
-For longer playback upload the verified WAV, call `start_playback` with its input ID, and poll `playback_status` until completion. Wait for the board's persistence state to become `confirmed` before timing a continuous sweep. Flash programming can delay servicing isochronous USB transfers. Check the completed frame count and dropped packets. On the tested unit `get_speaker_level` reported an initial gain of −37 dB. The UAC volume unit is 1/256 dB. Set a moderate supported gain with `set_speaker_level`, for example `{"volume_db256":-4608}` for −18 dB.
+For playback on the demo board, use the operator's preferred speaker hardware gain of **−21 dB**. Call `set_speaker_level` with `{"volume_db256":-5376}` and confirm the value with `get_speaker_level`. USB Audio Class expresses gain in units of 1/256 dB.
+
+For longer playback upload the verified WAV, call `start_playback` with its input ID, and poll `playback_status` until completion. Wait for the board's persistence state to become `confirmed` before timing a continuous sweep. Flash programming can delay servicing isochronous USB transfers. Check the completed frame count and dropped packets.
 
 For speech, call `start_recording` with `{"duration_ms":12000}`, poll `recording_status` and fetch the WAV with `read_recording` and `read_output`. The module retains one completed recording in PSRAM until the next recording or unload. Process the returned PCM on the agent host. The device reports the number of captured frames and isochronous packet losses.
 

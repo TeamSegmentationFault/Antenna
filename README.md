@@ -8,15 +8,15 @@ The default firmware profile connects to `wss://mcp.tongji.sh/v1/device/ws`. Use
 
 1. Store the production Relay's existing `ANTENNA_DEVICE_ID` and `ANTENNA_DEVICE_TOKEN` in the private file `.local/production/relay.env`. Provide the corresponding `ANTENNA_AGENT_TOKEN` for MCP client acceptance. These values come from the running deployment.
 2. Provide the exact hotspot `ssid` and `password` as JSON strings in `.local/run/provision.json`. Optional `ntp_server` selects a reachable time server. The production build uses the ESP-IDF public root certificate bundle.
-3. From the repository root, run the agent preflight and check the configured device ID against the intended USB board. Build the production image, then flash it to that board.
+3. Run the agent preflight and check the configured device ID. Connect the computer to the board's USB-to-UART bridge and use `python -m serial.tools.list_ports -v` to find its COM port. Replace the example `COM7` below with the identified bridge port.
 
    ```powershell
    python scripts/test_agent.py --env-file .local/production/relay.env --preflight
    ./scripts/firmware-build.ps1
-   ./scripts/firmware-build.ps1 -FlashPort COM6
+   ./scripts/firmware-build.ps1 -FlashPort COM7
    ```
 
-Connect the MCP client at `https://mcp.tongji.sh/mcp` and call `inspect_device`. Match the online board's boot ID to the USB serial log. For the full Codex run, see the [production acceptance plan](docs/plans/0003-production-board-acceptance.md).
+Connect the MCP client at `https://mcp.tongji.sh` or `https://mcp.tongji.sh/mcp` with an agent bearer credential. Call `list_devices` and `list_skills`, then `inspect_device` for the current board and its confirmed wiring. MCP resources expose the same snapshots and skill text. Match the online board's boot ID to the USB-to-UART serial log. [Production acceptance](docs/plans/0003-production-board-acceptance.md)
 
 ## Deploy the Relay on Linux
 
@@ -44,7 +44,7 @@ Use an ESP32-S3-DevKitC-1 v1.1 N16R8, ESP-IDF v6.1.1, Go 1.25 or newer and a C c
 
    ```powershell
    ./scripts/firmware-build.ps1 -RelayProfile lan
-   ./scripts/firmware-build.ps1 -RelayProfile lan -FlashPort COM6
+   ./scripts/firmware-build.ps1 -RelayProfile lan -FlashPort COM7
    ```
 
 5. Inspect the board using MCP and run the hardware acceptance suite. The suite downloads the SDK through its scoped attachment, builds both modules, writes them to the board, and leaves the final module running. Press and release BOOT on the running board to deliver a physical event.
@@ -58,18 +58,24 @@ The local launcher reads `.local/run/relay.json`. Configure your MCP client's St
 
 ## Using the running module
 
-Discover its GPIO bindings, build profile and operations with `inspect_device`. Read the platform and peripheral skills using the returned IDs. Use `prepare_upload` and an authenticated raw HTTP PUT to transfer an ELF or binary input. Use `deploy_module` or `invoke_module`, then poll `get_job`. Fetch referenced outputs with `read_output`.
+Discover GPIO bindings, build profile and operations with `inspect_device`. Read the platform and peripheral skills using the returned IDs. Use `prepare_upload` and an authenticated raw HTTP PUT to transfer an ELF or binary input. Use `deploy_module` or `invoke_module`, then poll `get_job`. Fetch referenced outputs with `read_output`. V2 modules can drive SPI, GPIO, RMT and USB through native IDF APIs. The SDK includes screen and USB probe applications.
 
-Open the example's `board_io` duplex channel and supply its token as a bearer header when connecting to the returned WSS URL. A three-byte RGB payload controls the LED. The board streams real button state with its uptime. The onboard BOOT button on GPIO0 and RGB LED on GPIO38 are the complete inventory for this assembly.
+After 30 healthy seconds or clean completion a module becomes eligible for local boot recovery. Inspect the latest snapshot before using `stop_module`, `rollback_module` or `reboot_device`. A manual stop keeps the module disabled across reboot. An attributed module crash leaves the base firmware online for diagnosis and manual recovery. [Device protocol](docs/specs/device-protocol-v2.md)
 
-The base firmware keeps operating when the Relay disconnects. A cold boot clears the active module. Reuse the stored artifact ID to deploy it again.
+Open the example's `board_io` duplex channel and supply its token as a bearer header when connecting to the returned WSS URL. A three-byte RGB payload controls the LED. The board streams real button state with its uptime. The onboard BOOT button on GPIO0 and RGB LED on GPIO38 are always present. Optional peripherals appear after the board confirms the operator's selection.
+
+The running application continues locally while the Relay is disconnected. After reconnect, inspect the board for its latest boot and activation IDs before issuing commands.
+
+For a wired LAN demo, run `python scripts/test_peripherals.py screen` to draw the reference pattern or `python scripts/test_peripherals.py media` to capture an image, record audio and play a short tone. These tests use the local demo password, select the peripherals and replace the current module. Each build command accepts `--cc` for a compiler outside PATH.
+
+Use **−21 dB** speaker hardware gain for CAM12 demos on this board. Run `python scripts/test_audio_sweep.py --volume-db -21` for the 30-second speaker test. For speech, run `python scripts/test_microphone.py prepare` and then `python scripts/test_microphone.py record`. The WAV is saved under the ignored local run directory.
 
 ## Development and deployment
 
-- [Device wire protocol](docs/specs/device-protocol-v1.md)
-- [Architecture decision](docs/adrs/0001-relay-and-module-lifecycle.md)
+- [Device wire protocol](docs/specs/device-protocol-v2.md)
+- [Native modules and declared peripherals](docs/adrs/0003-native-modules-and-declared-inventory.md)
 - [Relay container and TLS termination](docs/adrs/0002-compose-relay.md)
-- [Implementation and acceptance plan](docs/plans/0001-antenna-v01.md)
+- [Peripheral and recovery acceptance plan](docs/plans/0005-native-peripherals-and-recovery.md)
 - [Module authoring guide](sdk/README.md)
 - [Changelog](CHANGELOG.md)
 
