@@ -271,7 +271,7 @@ func TestDeviceRecoveryAndEventDelivery(t *testing.T) {
 	}
 	active := Object{"deployment_id": deploy["deployment_id"], "artifact_id": artifact, "sha256": digest(string(data)),
 		"operations": []Object{{"name": "sample_once", "input_schema": Object{"type": "object"}}},
-		"channels":   []Object{{"name": "board_io", "max_frame_bytes": 5, "direction": "duplex"}}}
+		"channels":   []Object{{"name": "board_io", "max_frame_bytes": 5, "direction": "duplex", "overflow": "drop_oldest"}}}
 	h.connect("boot-1", active)
 	h.waitJob(deploy["job_id"], "succeeded")
 	if retry := h.tool("deploy_module", deployArgs); retry["job_id"] != deploy["job_id"] {

@@ -148,6 +148,24 @@ int antenna_channel_send(const char *name, const uint8_t *data, size_t size)
     return hooks.channel_send(name, data, size);
 }
 
+bool antenna_runtime_channel_policy(const char *name, antenna_channel_policy_t *policy)
+{
+    const cJSON *ch = find_named("channels", name);
+    const char *dir = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(ch, "direction"));
+    const char *overflow = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(ch, "overflow"));
+    const cJSON *limit = cJSON_GetObjectItemCaseSensitive(ch, "max_frame_bytes");
+    if (!policy || !dir || !cJSON_IsNumber(limit) || limit->valueint < 1 ||
+        limit->valuedouble != limit->valueint) return false;
+    bool duplex = strcmp(dir, "duplex") == 0;
+    *policy = (antenna_channel_policy_t){
+        .max_frame_bytes = (size_t)limit->valueint,
+        .receive = duplex || strcmp(dir, "in") == 0,
+        .send = duplex || strcmp(dir, "out") == 0,
+        .drop_oldest = overflow && strcmp(overflow, "drop_oldest") == 0,
+    };
+    return policy->receive || policy->send;
+}
+
 int antenna_snprintf(char *dst, size_t capacity, const char *fmt, ...)
 {
     va_list args;

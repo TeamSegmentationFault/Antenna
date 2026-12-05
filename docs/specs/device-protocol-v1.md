@@ -15,6 +15,8 @@ The board connects to `/v1/device/ws` over TLS using its own bearer token. All c
 
 A 21-byte prefix contains a one-byte kind, the 16 raw UUID bytes in network order, and a four-byte unsigned big-endian offset or sequence number. Object blocks use kind 1 and continuous byte offsets. Channel frames use kind 2 and independent sequence numbers per direction, starting at zero. A client connected to a dedicated channel WSS exchanges raw application payloads. The Relay adds and removes the device-link header. Incomplete objects are discarded on disconnect. Reliable controls have priority over lossy telemetry.
 
+A module declares each channel's direction and maximum payload size. With `overflow: "drop_oldest"`, a new telemetry sample may replace a queued sample. Otherwise the board reports backpressure to the module with `-EAGAIN`. A module can retry on its next tick. The Relay terminates a non-lossy stream if its client cannot drain the bounded queue. Object transfers and control operations have independent completion acknowledgements.
+
 ## Deployment and recovery
 
 A job identifies one deployment or invocation. Reusing a request ID with identical parameters returns the original job. Reusing it with different parameters conflicts. A deploy succeeds after module initialization and capability registration. A connection loss after dispatch can leave an outcome unknown. A hello containing the active deployment can confirm an installation. An uncertain side-effecting invocation is never replayed automatically.

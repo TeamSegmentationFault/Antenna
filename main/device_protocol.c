@@ -1,4 +1,5 @@
 #include <ctype.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -44,6 +45,7 @@ typedef struct {
     char id[37], name[ID_CAP];
     uint8_t uuid[16];
     uint32_t in_seq, out_seq;
+    antenna_channel_policy_t policy;
 } channel_t;
 static channel_t channels[MAX_CHANNELS];
 
@@ -331,7 +333,8 @@ static void receive_binary(const uint8_t *data, size_t len)
         for (size_t i = 0; i < MAX_CHANNELS; i++) {
             channel_t *ch = &channels[i];
             if (*ch->id && !memcmp(ch->uuid, data + 1, 16)) {
-                if (off != ch->in_seq++ || antenna_runtime_channel(ch->name, ANTENNA_CHANNEL_DATA,
+                if (!ch->policy.receive || size > ch->policy.max_frame_bytes ||
+                    off != ch->in_seq++ || antenna_runtime_channel(ch->name, ANTENNA_CHANNEL_DATA,
                                                                    data + HEADER_SIZE, size))
                     close_channel(ch, true);
                 return;
@@ -489,7 +492,7 @@ static void open_channel(const cJSON *m)
         if (!*channels[i].id && !slot) slot = &channels[i];
         else if (!strcmp(id,channels[i].id) || !strcmp(name,channels[i].name)) ok = false;
     }
-    if (ok && slot) {
+    if (ok && slot && antenna_runtime_channel_policy(name,&slot->policy)) {
         strcpy(slot->id,id);
         strcpy(slot->name,name);
         memcpy(slot->uuid,uuid,16);
@@ -503,8 +506,8 @@ static void open_channel(const cJSON *m)
     send_message(r);
 }
 
-/* One latest sample per open channel; the worker handles reliable messages
- * before draining telemetry. No module callback waits for the network. */
+/* Modules can retry a full slot. A declared drop_oldest channel keeps the
+ * latest sample. No module callback waits for the network. */
 typedef struct {
     char channel_id[37];
     uint8_t *data;
@@ -513,18 +516,22 @@ typedef struct {
 static pending_frame_t frames[MAX_CHANNELS];
 static int queue_frame(const char *name, const uint8_t *data, size_t size)
 {
-    if (size > CHUNK_SIZE || (!data && size)) return -1;
+    if (size > CHUNK_SIZE || (!data && size)) return -EINVAL;
     for (size_t i = 0; i < MAX_CHANNELS; i++) {
         if (!*channels[i].id || strcmp(channels[i].name,name)) continue;
+        if (!channels[i].policy.send) return -EACCES;
+        if (size > channels[i].policy.max_frame_bytes) return -EMSGSIZE;
+        if (frames[i].data && !strcmp(frames[i].channel_id,channels[i].id) &&
+            !channels[i].policy.drop_oldest) return -EAGAIN;
         uint8_t *next = realloc(frames[i].data, size ? size : 1);
-        if (!next) return -1;
+        if (!next) return -ENOMEM;
         frames[i].data = next;
         frames[i].len = size;
         strcpy(frames[i].channel_id,channels[i].id);
         if (size) memcpy(next,data,size);
         return 0;
     }
-    return -1;
+    return -ENOENT;
 }
 static int record_event(const char *name, const char *payload_json)
 {
@@ -654,8 +661,8 @@ void device_protocol_tick(void)
         pending_frame_t *p = &frames[i];
         if (!p->data) continue;
         if (*channels[i].id && !strcmp(channels[i].id,p->channel_id)) {
-            if (binary_send(2,channels[i].uuid,channels[i].out_seq,p->data,p->len))
-                channels[i].out_seq++;
+            if (!binary_send(2,channels[i].uuid,channels[i].out_seq,p->data,p->len)) continue;
+            channels[i].out_seq++;
         }
         free(p->data);
         *p = (pending_frame_t){0};

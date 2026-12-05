@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include "antenna_host.h"
 
@@ -27,3 +28,8 @@ int antenna_runtime_invoke(const char *operation, const char *arguments_json,
 void antenna_runtime_reply_free(antenna_reply_t *reply);
 void antenna_runtime_tick(void);
 int antenna_runtime_channel(const char *name, int action, const uint8_t *data, size_t len);
+typedef struct {
+    size_t max_frame_bytes;
+    bool receive, send, drop_oldest;
+} antenna_channel_policy_t;
+bool antenna_runtime_channel_policy(const char *name, antenna_channel_policy_t *policy);

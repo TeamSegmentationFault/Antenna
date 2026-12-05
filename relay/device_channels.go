@@ -50,7 +50,11 @@ func (p *boardLink) OpenChannel(parent context.Context, deployment, name, id str
 	if limit <= 0 {
 		limit = p.maxChunk
 	}
-	stream := &boardStream{frames: make(chan []byte, 8), done: make(chan struct{}), input: dir == "in" || dir == "duplex", output: dir == "out" || dir == "duplex", limit: min(limit, p.maxChunk), reliable: cap["loss_policy"] == "reliable"}
+	stream := &boardStream{
+		frames: make(chan []byte, 8), done: make(chan struct{}),
+		input: dir == "in" || dir == "duplex", output: dir == "out" || dir == "duplex",
+		limit: min(limit, p.maxChunk), reliable: cap["overflow"] != "drop_oldest",
+	}
 	p.mu.Lock()
 	p.streams[id] = stream
 	p.mu.Unlock()
