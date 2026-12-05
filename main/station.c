@@ -59,7 +59,7 @@ void app_main(void)
     ESP_LOGI(TAG, "CPU %d MHz, flash %" PRIu32 ", PSRAM %u, free internal %u",
              CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, flash_size, (unsigned)esp_psram_get_size(),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    if (!*ANTENNA_SSID || !*ANTENNA_CA_PEM) {
+    if (!ANTENNA_PROVISIONED) {
         ESP_LOGW(TAG, "Device is unprovisioned; build with a local provisioning file");
         return;
     }

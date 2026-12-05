@@ -9,6 +9,9 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "private_provision.h"
+#if ANTENNA_PUBLIC_CA_BUNDLE
+#include "esp_crt_bundle.h"
+#endif
 #include "relay_transport.h"
 
 #define MAX_MESSAGE 32768
@@ -130,7 +133,12 @@ void relay_transport_start(void)
 {
     static const char headers[] = "Authorization: Bearer " ANTENNA_DEVICE_TOKEN "\r\n";
     esp_websocket_client_config_t config = {
-        .uri = ANTENNA_RELAY_URL, .cert_pem = ANTENNA_CA_PEM, .headers = headers,
+        .uri = ANTENNA_RELAY_URL, .headers = headers,
+#if ANTENNA_PUBLIC_CA_BUNDLE
+        .crt_bundle_attach = esp_crt_bundle_attach,
+#else
+        .cert_pem = ANTENNA_CA_PEM,
+#endif
         .buffer_size = 4096, .task_stack = 8192, .reconnect_timeout_ms = 2000,
         .network_timeout_ms = 5000, .enable_close_reconnect = true,
         .ping_interval_sec = 15, .pingpong_timeout_sec = 30,

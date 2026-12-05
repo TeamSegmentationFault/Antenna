@@ -570,6 +570,7 @@ void device_protocol_init(void)
 {
     uint8_t uuid[16];
     make_uuid(uuid,boot_id);
+    ESP_LOGI(TAG, "Device %s boot_id=%s", ANTENNA_DEVICE_ID, boot_id);
     const antenna_runtime_hooks_t hooks = {.event=record_event,.channel_send=queue_frame};
     ESP_ERROR_CHECK(psa_crypto_init() == PSA_SUCCESS ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(antenna_runtime_init(&hooks) == 0 ? ESP_OK : ESP_FAIL);
