@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import sys
-import time
 
 
 def literal(value):
@@ -12,6 +11,7 @@ def literal(value):
 
 source, output = map(Path, sys.argv[1:])
 values = dict(ssid="", password="", relay_url="", device_id="", device_token="", ca_pem="")
+config = {}
 if source.exists():
     config = json.loads(source.read_text(encoding="utf-8-sig"))
     for key in values.keys() - {"ca_pem"}:
@@ -26,6 +26,10 @@ if source.exists():
     values["ca_pem"] = (source.parent / config["ca_file"]).read_text(encoding="ascii")
     if "-----BEGIN CERTIFICATE-----" not in values["ca_pem"]:
         raise ValueError("ca_file must contain a PEM certificate")
-data = ["#pragma once", f"#define ANTENNA_BUILD_TIME {int(time.time())}LL"]
+ntp_server = config.get("ntp_server", "pool.ntp.org")
+if not isinstance(ntp_server, str) or not ntp_server or any(c.isspace() for c in ntp_server):
+    raise ValueError("ntp_server must be a server hostname or address")
+values["ntp_server"] = ntp_server
+data = ["#pragma once"]
 data.extend(f"#define ANTENNA_{key.upper()} {literal(value)}" for key, value in values.items())
 output.write_text("\n".join(data) + "\n", encoding="ascii")

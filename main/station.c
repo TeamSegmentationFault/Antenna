@@ -1,6 +1,5 @@
 #include <string.h>
 #include <time.h>
-#include <sys/time.h>
 #include "esp_event.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
@@ -15,6 +14,10 @@
 #include "nvs_flash.h"
 #include "private_provision.h"
 #include "relay_transport.h"
+
+#ifndef CONFIG_MBEDTLS_HAVE_TIME_DATE
+#error "Antenna requires TLS certificate validity-date checking"
+#endif
 
 static EventGroupHandle_t network;
 static esp_timer_handle_t retry_timer;
@@ -60,16 +63,10 @@ void app_main(void)
         ESP_LOGW(TAG, "Device is unprovisioned; build with a local provisioning file");
         return;
     }
-    /* A fresh board has no RTC time. Use the trusted provisioning/build date
-     * as a floor while SNTP independently obtains current network time. */
-    if (time(NULL) < ANTENNA_BUILD_TIME) {
-        struct timeval floor = {.tv_sec = ANTENNA_BUILD_TIME};
-        settimeofday(&floor, NULL);
-    }
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    assert(esp_netif_create_default_wifi_sta());
+    ESP_ERROR_CHECK(esp_netif_create_default_wifi_sta() ? ESP_OK : ESP_ERR_NO_MEM);
     network = xEventGroupCreate();
     assert(network);
     esp_timer_create_args_t timer = {.callback = connect_station, .name = "wifi_retry"};
@@ -89,7 +86,12 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_wifi_start());
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     xEventGroupWaitBits(network, 1, pdFALSE, pdTRUE, portMAX_DELAY);
-    esp_sntp_config_t time_config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    esp_sntp_config_t time_config = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(3,
+        ESP_SNTP_SERVER_LIST(ANTENNA_NTP_SERVER, "time.cloudflare.com", "ntp.aliyun.com"));
     ESP_ERROR_CHECK(esp_netif_sntp_init(&time_config));
+    while (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(15000)) != ESP_OK) {
+        ESP_LOGW(TAG, "Waiting for network time before starting TLS");
+    }
+    ESP_LOGI(TAG, "Clock synchronized by SNTP, Unix time %" PRId64, (int64_t)time(NULL));
     relay_transport_start();
 }
