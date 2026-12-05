@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.2 - 2026-12-06
+
+Agents can now build ESP32-S3 modules on AMD64 and ARM64 Linux using Espressif's standalone Xtensa toolchain. The board firmware connects to the production Relay over TLS 1.3, and a native Codex acceptance workflow exercises module deployment, binary transfers and duplex control on a physical board.
+
 ### Changed
 
 - The platform Skill and SDK guide now target Espressif's standalone Xtensa toolchain for module builds on Linux AMD64 and ARM64. They include the official archive checksums and a build recipe that runs without root privileges.

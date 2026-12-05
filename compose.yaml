@@ -1,6 +1,6 @@
 services:
   relay:
-    image: ${ANTENNA_IMAGE:-ghcr.io/teamsegmentationfault/antenna:v0.1.1}
+    image: ${ANTENNA_IMAGE:-ghcr.io/teamsegmentationfault/antenna:v0.1.2}
     restart: unless-stopped
     environment:
       ANTENNA_TLS_MODE: proxy
