@@ -62,7 +62,7 @@ func smokePayload() []byte { return bytes.Repeat([]byte("Antenna!"), (1<<20)/8) 
 
 type smokeReceipt struct {
 	InputID string
-	SDK     Object
+	SDKs    []Object
 }
 
 func TestComposeProxy(t *testing.T) {
@@ -82,16 +82,20 @@ func TestComposeProxy(t *testing.T) {
 		t.Fatal("simulated device did not connect")
 	}
 
-	skill := h.tool("get_skill", Object{"skill_id": "platform/antenna-s3-build@1"})
-	files := list(skill["attachments"])
-	if len(files) != 1 {
-		t.Fatal("expected one SDK attachment")
+	var sdks []Object
+	for _, id := range []string{"platform/antenna-s3-build@1", "platform/antenna-s3-build@2"} {
+		skill := h.tool("get_skill", Object{"skill_id": id})
+		files := list(skill["attachments"])
+		if len(files) != 1 {
+			t.Fatal("expected one SDK attachment")
+		}
+		sdk := asObject(files[0])
+		if !strings.HasPrefix(asString(sdk["url"]), h.origin+"/v1/files/") {
+			t.Fatal("SDK URL is outside the public origin")
+		}
+		h.status("GET", asString(sdk["url"]), "test-agent", nil, 401)
+		sdks = append(sdks, sdk)
 	}
-	sdk := asObject(files[0])
-	if !strings.HasPrefix(asString(sdk["url"]), h.origin+"/v1/files/") {
-		t.Fatal("SDK URL is outside the public origin")
-	}
-	h.status("GET", asString(sdk["url"]), "test-agent", nil, 401)
 
 	data := smokePayload()
 	ticket := h.tool("prepare_upload", Object{"kind": "input", "device_id": "board-demo",
@@ -116,7 +120,7 @@ func TestComposeProxy(t *testing.T) {
 	if resp.StatusCode != 201 || json.NewDecoder(resp.Body).Decode(&upload) != nil || asString(upload["input_id"]) == "" {
 		t.Fatalf("1 MiB upload failed: %s", resp.Status)
 	}
-	receipt, err := json.Marshal(smokeReceipt{InputID: asString(upload["input_id"]), SDK: sdk})
+	receipt, err := json.Marshal(smokeReceipt{InputID: asString(upload["input_id"]), SDKs: sdks})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,28 +178,11 @@ func TestComposePersistence(t *testing.T) {
 	if o := h.tool("inspect_device", Object{}); o["online"] != false || o["boot_id"] != "proxy-smoke" {
 		t.Fatal("missing persisted device snapshot")
 	}
-	req, err := http.NewRequestWithContext(h.ctx, "GET", asString(receipt.SDK["url"]), nil)
-	if err != nil {
-		t.Fatal(err)
+	if len(receipt.SDKs) != 2 {
+		t.Fatal("expected both versioned SDKs")
 	}
-	req.Header.Set("Authorization", "Bearer "+asString(receipt.SDK["download_token"]))
-	resp, err := h.http.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	archive, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode != 200 || digest(string(archive)) != receipt.SDK["sha256"] {
-		t.Fatalf("SDK download failed or digest mismatch: %s, %v", resp.Status, err)
-	}
-	sdk, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"LICENSE", "include/antenna_host.h", "build.py"} {
-		if _, err := sdk.Open(name); err != nil {
-			t.Fatalf("SDK missing %s: %v", name, err)
-		}
+	for i, descriptor := range receipt.SDKs {
+		verifySDK(h, descriptor, i+1)
 	}
 
 	h.connect("proxy-smoke", smokeDeployment())
@@ -209,4 +196,44 @@ func TestComposePersistence(t *testing.T) {
 	}
 	h.send(Object{"type": "app.result", "ok": true, "job_id": job["job_id"], "output_ids": []string{}})
 	h.waitJob(job["job_id"], "succeeded")
+}
+
+func verifySDK(h *deviceHarness, descriptor Object, version int) {
+	t := h.t
+	t.Helper()
+	req, err := http.NewRequestWithContext(h.ctx, "GET", asString(descriptor["url"]), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+asString(descriptor["download_token"]))
+	resp, err := h.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	archive, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != 200 || digest(string(archive)) != descriptor["sha256"] || int64(len(archive)) != intValue(descriptor["size_bytes"]) {
+		t.Fatalf("SDK download failed or digest mismatch: %s, %v", resp.Status, err)
+	}
+	if version == 1 && (len(archive) != 12422 || digest(string(archive)) != "07ca608c86a29555a00a65e5924fab2e36ba2fbcfa21d58f17085b7f8ff01e57") {
+		t.Fatal("the frozen v1 SDK changed")
+	}
+	sdk, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"LICENSE", "include/antenna_host.h", "build.py"} {
+		f, err := sdk.Open(name)
+		if err != nil {
+			t.Fatalf("SDK missing %s: %v", name, err)
+		}
+		if name == "include/antenna_host.h" {
+			header, err := io.ReadAll(f)
+			if err != nil || bytes.Contains(header, []byte("antenna_finish(")) != (version == 2) {
+				t.Fatalf("SDK v%d ABI/header mismatch", version)
+			}
+		}
+		f.Close()
+	}
+
 }

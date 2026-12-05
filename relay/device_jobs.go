@@ -55,6 +55,9 @@ func (p *boardLink) RunJob(parent context.Context, job Object) (Object, error) {
 	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
 	jobID := asString(job["job_id"])
+	if controlTypes[asString(job["kind"])] != "" {
+		return p.runControl(ctx, job)
+	}
 	isDeploy := job["kind"] == "deploy"
 	command := Object{"job_id": jobID, "deployment_id": job["deployment_id"], "request_id": job["request_id"]}
 	response := "app.result"
@@ -116,8 +119,20 @@ func (p *boardLink) RunJob(parent context.Context, job Object) (Object, error) {
 			return nil, &DeviceError{Code: "UNKNOWN", Stage: "start", Message: "mismatched deployment acknowledgement"}
 		}
 		active := Object{"deployment_id": job["deployment_id"], "artifact_id": command["artifact_id"], "sha256": command["sha256"], "operations": result["operations"], "channels": result["channels"]}
-		return Object{"active_deployment": active, "deployment_id": job["deployment_id"],
-			"transfer_ms": transferTime.Milliseconds(), "activation_ms": time.Since(sent).Milliseconds(), "metrics": result["metrics"]}, nil
+		if reported, ok := result["active_deployment"]; ok {
+			active = asObject(reported)
+			if reported != nil && active == nil {
+				return nil, problem("UNKNOWN", "invalid active deployment in board acknowledgement")
+			}
+		}
+		out := Object{"active_deployment": active, "deployment_id": job["deployment_id"],
+			"transfer_ms": transferTime.Milliseconds(), "activation_ms": time.Since(sent).Milliseconds(), "metrics": result["metrics"], "_wire_order": result["_wire_order"]}
+		for _, k := range []string{"previous_deployment", "persistence", "last_crash", "diagnostics", "completion"} {
+			if v, ok := result[k]; ok {
+				out[k] = v
+			}
+		}
+		return out, nil
 	}
 	return Object{"deployment_id": job["deployment_id"], "value": result["value"], "output_ids": result["output_ids"]}, nil
 }

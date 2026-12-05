@@ -51,7 +51,8 @@ func validateSchema(in, value any) error {
 	return rs.Validate(value)
 }
 func validateHello(device string, h Object) error {
-	if asString(h["device_id"]) != device || intValue(h["v"]) != 1 || asString(h["target"]) != "esp32s3" || h["identity_source"] != "static_config" || intValue(h["inventory_revision"]) < 0 {
+	source := asString(h["identity_source"])
+	if asString(h["device_id"]) != device || intValue(h["v"]) != 1 || asString(h["target"]) != "esp32s3" || (source != "static_config" && source != "demo_config") || intValue(h["inventory_revision"]) < 0 {
 		return errors.New("invalid device identity, version or inventory revision")
 	}
 	for _, k := range []string{"boot_id", "board_profile", "build_profile", "host_abi"} {
@@ -153,9 +154,18 @@ func (s *Service) attach(id string, p DevicePeer, h Object) error {
 	tx, err := s.db.Begin()
 	if err == nil {
 		defer tx.Rollback()
-		_, err = tx.Exec("UPDATE jobs SET state='unknown',stage='disconnected' WHERE device=? AND state='running'", id)
+		_, err = tx.Exec("UPDATE jobs SET state='unknown',stage='disconnected' WHERE device=? AND state='running' AND stage!='awaiting_boot'", id)
 		if err == nil {
 			err = s.writeSnapshotTx(tx, id, h)
+		}
+		if err == nil {
+			err = seedInventory(tx, id, h)
+		}
+		if err == nil {
+			err = bindRestoredActivation(tx, id, h)
+		}
+		if err == nil {
+			err = reconcileControls(tx, id, h)
 		}
 		if dep := activeID(h); err == nil && dep != "" {
 			_, err = tx.Exec("UPDATE jobs SET state='succeeded',stage='completed',result=?,error=NULL WHERE device=? AND kind='deploy' AND dep=? AND state='unknown'", objectJSON(Object{"active_deployment": h["active_deployment"], "deployment_id": dep}), id, dep)
@@ -194,7 +204,7 @@ func (s *Service) detach(id string, p DevicePeer) {
 	}
 	delete(s.peers, id)
 	stale := s.takeChannelsLocked(id, "", p)
-	_, err := s.db.Exec("UPDATE jobs SET state='unknown',stage='disconnected' WHERE device=? AND state='running'", id)
+	_, err := s.db.Exec("UPDATE jobs SET state='unknown',stage='disconnected' WHERE device=? AND state='running' AND stage!='awaiting_boot'", id)
 	s.mu.Unlock()
 	for _, cid := range stale {
 		p.CloseChannel(cid)
@@ -210,6 +220,20 @@ func (s *Service) setStage(id, stage string) {
 func (s *Service) validateJob(kind string, a, snap Object) (Object, error) {
 	active := activeID(snap)
 	payload := parseObject(objectJSON(a))
+	if kind == "deploy" || kind == "rollback_module" {
+		if supports(snap, "inventory.apply") {
+			policy, err := s.policy(s.cfg.DeviceID)
+			if err != nil {
+				return nil, err
+			}
+			if !policy.applied(snap) {
+				return nil, problem("INVENTORY_PENDING", "wait for the board to confirm its peripheral selection")
+			}
+		}
+	}
+	if _, ok := controlTypes[kind]; ok {
+		return payload, validateControl(kind, a, snap)
+	}
 	if kind == "deploy" {
 		if asString(a["expected_active"]) != active {
 			return nil, problem("STALE_DEPLOYMENT", "active deployment changed")
@@ -234,6 +258,9 @@ func (s *Service) validateJob(kind string, a, snap Object) (Object, error) {
 		dep := asString(a["deployment_id"])
 		if dep == "" || dep != active {
 			return nil, problem("STALE_DEPLOYMENT", "deployment is no longer active")
+		}
+		if err := s.checkLiveActivation(s.cfg.DeviceID, snap); err != nil {
+			return nil, err
 		}
 		op := named(caps(snap, "operations"), asString(a["operation"]))
 		if op == nil {
@@ -278,6 +305,9 @@ func (s *Service) submit(kind string, a Object) (Object, error) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
+	if _, ok := controlTypes[kind]; ok && s.peers[device] == nil {
+		return nil, problem("DEVICE_OFFLINE", "board must be online for this operation")
+	}
 	snap, err := s.snapshot(device)
 	if err != nil {
 		return nil, err
@@ -286,15 +316,19 @@ func (s *Service) submit(kind string, a Object) (Object, error) {
 		return nil, err
 	}
 	dep = asString(a["deployment_id"])
-	if kind == "deploy" {
+	if kind == "deploy" || controlTypes[kind] != "" {
 		var busy int
-		if err = s.db.QueryRow("SELECT count(*) FROM jobs WHERE device=? AND kind='deploy' AND state IN ('queued','running')", device).Scan(&busy); err != nil {
+		if err = s.db.QueryRow("SELECT count(*) FROM jobs WHERE device=? AND kind!='invoke' AND (state IN ('queued','running') OR (kind='reboot_device' AND stage='awaiting_boot' AND state='unknown'))", device).Scan(&busy); err != nil {
 			return nil, err
 		}
 		if busy > 0 {
 			return nil, problem("DEPLOYMENT_BUSY", "another deployment is pending")
 		}
-		dep = "dep-" + newID()
+		if kind == "deploy" || kind == "rollback_module" {
+			dep = "dep-" + newID()
+		} else {
+			dep = asString(a["expected_active"])
+		}
 	}
 	id = "job-" + newID()
 	_, err = s.db.Exec("INSERT INTO jobs(id,device,request,kind,dep,args,state,stage) VALUES(?,?,?,?,?,?,'queued','queued')", id, device, rid, kind, dep, wire)
@@ -306,17 +340,28 @@ func (s *Service) submit(kind string, a Object) (Object, error) {
 }
 func jobRef(kind, id, dep string) Object {
 	r := Object{"job_id": id}
-	if kind == "deploy" {
+	if kind == "deploy" || kind == "rollback_module" {
 		r["deployment_id"] = dep
 	}
 	return r
 }
 func (s *Service) job(id string) (Object, error) {
 	var kind, state, stage, dep string
-	var result, diag sql.NullString
-	err := s.db.QueryRow("SELECT kind,state,stage,dep,result,error FROM jobs WHERE id=? AND device=?", id, s.cfg.DeviceID).Scan(&kind, &state, &stage, &dep, &result, &diag)
+	var result, diag, crash sql.NullString
+	var dropped int
+	tx, err := s.db.Begin()
 	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRow(`SELECT j.kind,j.state,j.stage,j.dep,j.result,j.error,c.report,COALESCE(d.dropped,0)
+	FROM jobs j LEFT JOIN job_crashes c ON c.job=j.id LEFT JOIN job_log_drops d ON d.job=j.id
+	WHERE j.id=? AND j.device=?`, id, s.cfg.DeviceID).Scan(&kind, &state, &stage, &dep, &result, &diag, &crash, &dropped)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, problem("JOB_NOT_FOUND", "job unavailable")
+	}
+	if err != nil {
+		return nil, err
 	}
 	o := Object{"job_id": id, "kind": kind, "state": state, "stage": stage, "deployment_id": dep}
 	if result.Valid {
@@ -325,7 +370,17 @@ func (s *Service) job(id string) (Object, error) {
 	if diag.Valid {
 		o["error"] = parseObject(diag.String)
 	}
-	return o, nil
+	logs, err := jobLogs(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	o["diagnostics"] = logs
+	o["diagnostics_truncated"] = dropped > 0
+	o["diagnostics_dropped"] = dropped
+	if crash.Valid {
+		o["last_crash"] = parseObject(crash.String)
+	}
+	return o, tx.Commit()
 }
 func (s *Service) work(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
@@ -336,6 +391,9 @@ func (s *Service) work(ctx context.Context) {
 			return
 		case <-s.wake:
 		case <-ticker.C:
+		}
+		if _, err := s.db.Exec("UPDATE jobs SET state='unknown',stage='reboot_unconfirmed',error=? WHERE kind='reboot_device' AND state='running' AND stage='awaiting_boot' AND json_extract(result,'$.acknowledged_at')<?", objectJSON(Object{"code": "REBOOT_UNCONFIRMED", "message": "the board acknowledged the command but no new boot was observed before timeout"}), time.Now().Add(-90*time.Second).Unix()); err != nil {
+			log.Printf("reboot confirmation: %v", err)
 		}
 		for ctx.Err() == nil {
 			more, err := s.runNext(ctx)
@@ -357,8 +415,20 @@ func (s *Service) runNext(ctx context.Context) (bool, error) {
 		s.mu.Unlock()
 		return false, nil
 	}
+	if board, ok := p.(*boardLink); ok {
+		s.mu.Unlock()
+		if err := s.pushInventory(board); err != nil {
+			_ = board.Close()
+			return false, err
+		}
+		s.mu.Lock()
+		if s.peers[device] != p {
+			s.mu.Unlock()
+			return false, nil
+		}
+	}
 	var id, kind, dep, args string
-	err := s.db.QueryRow("SELECT id,kind,dep,args FROM jobs WHERE device=? AND state='queued' ORDER BY rowid LIMIT 1", device).Scan(&id, &kind, &dep, &args)
+	err := s.db.QueryRow("SELECT id,kind,dep,args FROM jobs WHERE device=? AND state='queued' AND NOT EXISTS(SELECT 1 FROM jobs WHERE device=? AND state='running' AND stage='awaiting_boot') ORDER BY rowid LIMIT 1", device, device).Scan(&id, &kind, &dep, &args)
 	if err != nil {
 		s.mu.Unlock()
 		if errors.Is(err, sql.ErrNoRows) {
@@ -410,11 +480,29 @@ func (s *Service) finish(device, id, kind, dep string, p DevicePeer, snap, job, 
 	if s.peers[device] != p {
 		return nil
 	} // A disconnect or a newer hello already reconciled this job.
+	// Status and inventory acknowledgments may have arrived while the job was executing.
+	if kind != "invoke" {
+		latest, err := s.snapshot(device)
+		if err != nil {
+			return err
+		}
+		snap = latest
+	}
 	state, stage := "succeeded", "completed"
 	updateActive := false
+	order := intValue(result["_wire_order"])
+	delete(result, "_wire_order")
+	if runErr == nil && kind == "reboot_device" {
+		return nil // The reader persisted the ACK. A new hello confirms completion.
+	}
 	if runErr == nil && kind == "deploy" {
 		a := asObject(result["active_deployment"])
-		if asString(a["deployment_id"]) != dep {
+		if a == nil && asString(result["deployment_id"]) == dep && supports(snap, "module.stop") {
+			snap["active_deployment"] = nil
+			delete(snap, "operations")
+			delete(snap, "channels")
+			updateActive = true
+		} else if asString(a["deployment_id"]) != dep {
 			runErr = problem("UNKNOWN", "invalid deployment acknowledgement")
 		} else {
 			a["artifact_id"] = job["artifact_id"]
@@ -427,6 +515,21 @@ func (s *Service) finish(device, id, kind, dep string, p DevicePeer, snap, job, 
 			} else {
 				updateActive = true
 			}
+		}
+	} else if runErr == nil && (kind == "stop_module" || kind == "rollback_module") {
+		active, ok := result["active_deployment"]
+		if !ok || (kind == "stop_module" && active != nil) || (kind == "rollback_module" && asString(asObject(active)["deployment_id"]) != dep) {
+			runErr = problem("UNKNOWN", "invalid lifecycle acknowledgement")
+		} else {
+			snap["active_deployment"] = active
+			delete(snap, "operations")
+			delete(snap, "channels")
+			if active != nil {
+				if err := validateCaps(snap); err != nil {
+					runErr = problem("UNKNOWN", err.Error())
+				}
+			}
+			updateActive = runErr == nil
 		}
 	} else if runErr == nil {
 		op := named(caps(snap, "operations"), asString(job["operation"]))
@@ -441,6 +544,17 @@ func (s *Service) finish(device, id, kind, dep string, p DevicePeer, snap, job, 
 	}
 	var output, diag any
 	if runErr == nil {
+		if board, ok := p.(*boardLink); ok && order > 0 && board.lastStatus > order {
+			// A later board notification already committed its state (e.g. a clean finish).
+			updateActive = false
+		}
+		if updateActive {
+			for _, key := range []string{"previous_deployment", "persistence", "last_crash", "last_control"} {
+				if v, ok := result[key]; ok {
+					snap[key] = v
+				}
+			}
+		}
 		result["deployment_id"] = dep
 		output = objectJSON(result)
 	} else {
@@ -452,11 +566,17 @@ func (s *Service) finish(device, id, kind, dep string, p DevicePeer, snap, job, 
 		if d != nil && d.Stage != "" {
 			stage = d.Stage
 		}
-		if kind == "deploy" && d != nil && d.ActiveKnown {
+		if (kind == "deploy" || controlTypes[kind] != "") && d != nil && d.ActiveKnown {
 			snap["active_deployment"] = d.Active
 			delete(snap, "operations")
 			delete(snap, "channels")
+			for k, v := range d.State {
+				snap[k] = v
+			}
 			updateActive = true
+			if board, ok := p.(*boardLink); ok && d.Order > 0 && board.lastStatus > d.Order {
+				updateActive = false
+			}
 		}
 		diag = objectJSON(diagnostic(runErr))
 	}
@@ -465,11 +585,14 @@ func (s *Service) finish(device, id, kind, dep string, p DevicePeer, snap, job, 
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("UPDATE jobs SET state=?,stage=?,result=?,error=? WHERE id=? AND state='running'", state, stage, output, diag, id); err != nil {
+	if _, err = tx.Exec("UPDATE jobs SET state=?,stage=?,result=?,error=? WHERE id=? AND state='running' AND stage!='awaiting_boot'", state, stage, output, diag, id); err != nil {
 		return err
 	}
 	if updateActive {
 		if err = s.writeSnapshotTx(tx, device, snap); err != nil {
+			return err
+		}
+		if err = bindRestoredActivation(tx, device, snap); err != nil {
 			return err
 		}
 	}

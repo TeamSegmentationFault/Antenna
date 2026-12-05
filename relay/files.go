@@ -51,6 +51,9 @@ func (s *Service) prepare(a Object) (Object, error) {
 		if dep := asString(a["deployment_id"]); dep == "" || dep != activeID(snap) {
 			return nil, problem("STALE_DEPLOYMENT", "input requires the current deployment")
 		}
+		if err := s.checkLiveActivation(id, snap); err != nil {
+			return nil, err
+		}
 	} else {
 		return nil, problem("BAD_KIND", "unknown upload kind")
 	}
@@ -196,7 +199,7 @@ func (s *Service) saveOutput(deviceID, deploymentID, suppliedID, mediaType, expe
 		return "", errors.New("invalid output declaration")
 	}
 	var count int
-	if err := s.db.QueryRow("SELECT count(*) FROM jobs WHERE device=? AND dep=? AND kind='deploy' AND state IN ('running','unknown','succeeded')", deviceID, deploymentID).Scan(&count); err != nil || count != 1 {
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM owned_deployments WHERE device=? AND dep=?)", deviceID, deploymentID).Scan(&count); err != nil || count != 1 {
 		return "", errors.New("unknown output deployment")
 	}
 	path, err := s.stageObject(reader, size, expectedSHA)
@@ -239,6 +242,9 @@ func (s *Service) getFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, time.Time{}, f)
 }
 func (s *Service) skill(id string) (Object, error) {
+	return s.readSkill(id, true)
+}
+func (s *Service) readSkill(id string, tickets bool) (Object, error) {
 	if !skillPattern.MatchString(id) {
 		return nil, problem("SKILL_NOT_FOUND", "unknown skill")
 	}
@@ -280,9 +286,12 @@ func (s *Service) skill(id string) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		t, err := s.fileTicket(path, a.MediaType, a.Name)
-		if err != nil {
-			return nil, err
+		t := Object{"name": a.Name, "media_type": a.MediaType}
+		if tickets {
+			t, err = s.fileTicket(path, a.MediaType, a.Name)
+			if err != nil {
+				return nil, err
+			}
 		}
 		t["sha256"] = hex.EncodeToString(h.Sum(nil))
 		t["size_bytes"] = n

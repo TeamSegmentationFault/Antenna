@@ -43,6 +43,10 @@ type boardLink struct {
 	pending           map[string]chan Object
 	streams           map[string]*boardStream
 	output            *outputTransfer // owned by the device reader
+	inventorySent     int64           // guarded by service.mu
+	inventoryWaiting  bool            // guarded by service.mu
+	sequence          int64           // owned by the device reader
+	lastStatus        int64           // guarded by service.mu
 }
 
 func (s *Service) deviceWS(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +180,13 @@ func (p *boardLink) wait(ctx context.Context, ch chan Object, expected string) (
 			if code == "" {
 				code = "DEVICE_ERROR"
 			}
-			return nil, &DeviceError{Code: code, Stage: asString(m["stage"]), Message: asString(v["message"]), Active: asObject(active), ActiveKnown: known}
+			state := Object{}
+			for _, k := range []string{"persistence", "previous_deployment", "last_crash", "last_control"} {
+				if val, ok := m[k]; ok {
+					state[k] = val
+				}
+			}
+			return nil, &DeviceError{Code: code, Stage: asString(m["stage"]), Message: asString(v["message"]), Active: asObject(active), ActiveKnown: known, State: state, Order: intValue(m["_wire_order"])}
 		}
 		if typ != expected {
 			return nil, fmt.Errorf("received %s while waiting for %s", typ, expected)
@@ -190,8 +200,19 @@ func (p *boardLink) control(m Object) error {
 	switch typ {
 	case "blob.accept", "blob.ready", "blob.error":
 		key = asString(m["transfer_id"])
-	case "deploy.result", "app.result":
+	case "deploy.result", "app.result", "module.result":
+		p.sequence++
+		m["_wire_order"] = p.sequence
 		key = asString(m["job_id"])
+		if typ == "module.result" {
+			if err := p.service.acknowledgeReboot(p, m); err != nil {
+				return err
+			}
+		}
+	case "inventory.result", "device.status":
+		return p.service.updateDevice(p, m)
+	case "job.diagnostic":
+		return p.service.appendDiagnostic(p, m)
 	case "channel.opened":
 		key = asString(m["channel_id"])
 	case "channel.close":

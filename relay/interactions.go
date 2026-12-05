@@ -26,7 +26,7 @@ func (s *Service) recordEvent(device string, e Object) error {
 	}
 	// This single durable row is both the event and its pending delivery record.
 	wire := objectJSON(body)
-	res, err := s.db.Exec("INSERT INTO events(device,id,body) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM jobs WHERE device=? AND kind='deploy' AND dep=? AND state IN ('running','succeeded','unknown')) ON CONFLICT(device,id) DO NOTHING", device, id, wire, device, dep)
+	res, err := s.db.Exec("INSERT INTO events(device,id,body) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM owned_deployments WHERE device=? AND dep=?) ON CONFLICT(device,id) DO NOTHING", device, id, wire, device, dep)
 	if err != nil {
 		return err
 	}
@@ -131,6 +131,9 @@ func (s *Service) openChannel(ctx context.Context, a Object) (Object, error) {
 	}
 	if activeID(snap) != dep {
 		return nil, problem("STALE_DEPLOYMENT", "channel deployment changed")
+	}
+	if err := s.checkLiveActivation(device, snap); err != nil {
+		return nil, err
 	}
 	if named(caps(snap, "channels"), name) == nil {
 		return nil, problem("CHANNEL_NOT_FOUND", "unknown channel")

@@ -40,9 +40,17 @@ type deviceHarness struct {
 }
 
 func newDeviceHarness(t *testing.T, hook string) *deviceHarness {
+	return newConfiguredHarness(t, hook, nil)
+}
+
+func newConfiguredHarness(t *testing.T, hook string, setup func(*Config)) *deviceHarness {
 	t.Helper()
-	service, err := openService(Config{DataDir: t.TempDir(), DeviceID: "board-demo",
-		AgentToken: "test-agent", DeviceToken: "test-device", WebhookURL: hook, WebhookToken: "test-hook"})
+	cfg := Config{DataDir: t.TempDir(), DeviceID: "board-demo",
+		AgentToken: "test-agent", DeviceToken: "test-device", WebhookURL: hook, WebhookToken: "test-hook"}
+	if setup != nil {
+		setup(&cfg)
+	}
+	service, err := openService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +212,7 @@ func (h *deviceHarness) status(method, url, token string, body io.Reader, want i
 
 // Seed the immutable object store to isolate the transfer and acknowledgement
 // state machine. The board double accepts opaque bytes and never executes them.
-func (h *deviceHarness) stageArtifact(data []byte) string {
+func (h *deviceHarness) stageArtifact(data []byte, version ...string) string {
 	h.t.Helper()
 	sha := digest(string(data))
 	tmp, err := h.service.stageObject(bytes.NewReader(data), int64(len(data)), sha)
@@ -212,8 +220,12 @@ func (h *deviceHarness) stageArtifact(data []byte) string {
 		h.t.Fatal(err)
 	}
 	id := "art-" + newID()
+	v := "1"
+	if len(version) > 0 {
+		v = version[0]
+	}
 	err = h.service.publish(id, tmp, Object{"device_id": "board-demo", "kind": "elf", "size_bytes": len(data),
-		"sha256": sha, "media_type": "application/octet-stream", "target": "esp32s3", "host_abi": "antenna-host@1", "build_profile": "antenna-s3-build@1"})
+		"sha256": sha, "media_type": "application/octet-stream", "target": "esp32s3", "host_abi": "antenna-host@" + v, "build_profile": "antenna-s3-build@" + v})
 	if err != nil {
 		h.t.Fatal(err)
 	}

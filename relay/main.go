@@ -41,6 +41,8 @@ type DeviceError struct {
 	Code, Stage, Message string
 	Active               Object
 	ActiveKnown          bool
+	State                Object
+	Order                int64
 }
 
 func (e *DeviceError) Error() string { return e.Code + ": " + e.Message }
@@ -49,6 +51,7 @@ func problem(code, msg string) error { return &DeviceError{Code: code, Message: 
 type Config struct {
 	Listen, BaseURL, TLSMode, TLSCert, TLSKey    string
 	AgentToken, DeviceToken, DeviceID            string
+	DemoPassword                                 string
 	WebhookURL, WebhookToken, DataDir, SkillsDir string
 }
 
@@ -68,6 +71,7 @@ func config() (Config, error) {
 		AgentToken:   env("AGENT_TOKEN", ""),
 		DeviceToken:  env("DEVICE_TOKEN", ""),
 		DeviceID:     env("DEVICE_ID", "board-demo"),
+		DemoPassword: env("DEMO_PASSWORD", ""),
 		DataDir:      env("DATA_DIR", "../.local/relay-data"),
 		SkillsDir:    env("SKILLS_DIR", "../skills"),
 		WebhookURL:   env("WEBHOOK_URL", ""),
@@ -91,6 +95,9 @@ func config() (Config, error) {
 	}
 	if c.AgentToken == "" || c.DeviceToken == "" || c.DeviceToken == c.AgentToken {
 		return c, errors.New("configure distinct agent and device tokens")
+	}
+	if c.DemoPassword != "" && (c.DemoPassword == c.DeviceToken || c.DemoPassword == c.AgentToken) {
+		return c, errors.New("ANTENNA_DEMO_PASSWORD must differ from agent and device credentials")
 	}
 	if c.WebhookURL != "" {
 		if c.WebhookToken == "" {
@@ -120,6 +127,7 @@ type Service struct {
 	wake           chan struct{}
 	closing        bool
 	deviceSessions sync.WaitGroup
+	formToken      string
 }
 
 const maxObject int64 = 1 << 20
@@ -191,6 +199,15 @@ CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY,device TEXT NOT NULL,dep 
 CREATE TABLE IF NOT EXISTS uploads(id TEXT PRIMARY KEY,secret TEXT NOT NULL,expires INTEGER NOT NULL,args TEXT NOT NULL,object_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events(device TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,next_try INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(device,id));
 CREATE TABLE IF NOT EXISTS downloads(id TEXT PRIMARY KEY,secret TEXT NOT NULL,expires INTEGER NOT NULL,path TEXT NOT NULL,media TEXT NOT NULL,name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS inventory_policy(device TEXT PRIMARY KEY,revision INTEGER NOT NULL,selection TEXT NOT NULL,last_error TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS job_logs(job TEXT NOT NULL,seq INTEGER PRIMARY KEY AUTOINCREMENT,entry TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS job_logs_by_job ON job_logs(job,seq);
+CREATE TABLE IF NOT EXISTS job_crashes(job TEXT PRIMARY KEY,report TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS job_log_drops(job TEXT PRIMARY KEY,dropped INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS restored_activations(device TEXT NOT NULL,dep TEXT NOT NULL,boot TEXT NOT NULL,artifact TEXT NOT NULL,sha TEXT NOT NULL,origin_job TEXT NOT NULL,PRIMARY KEY(device,dep));
+CREATE VIEW IF NOT EXISTS owned_deployments AS
+ SELECT device,dep FROM jobs WHERE kind IN ('deploy','rollback_module') AND state IN ('running','succeeded','unknown')
+ UNION ALL SELECT device,dep FROM restored_activations;
 `
 
 func openService(c Config) (*Service, error) {
@@ -211,24 +228,35 @@ func openService(c Config) (*Service, error) {
 		db.Close()
 		return nil, err
 	}
-	if _, err = db.Exec("UPDATE jobs SET state='unknown',stage='disconnected' WHERE state='running'"); err != nil {
+	if _, err = db.Exec("UPDATE jobs SET state='unknown',stage='disconnected' WHERE state='running' AND stage!='awaiting_boot'"); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &Service{cfg: c, db: db, peers: map[string]DevicePeer{}, channels: map[string]*channelLease{}, wake: make(chan struct{}, 1)}, nil
+	return &Service{cfg: c, db: db, peers: map[string]DevicePeer{}, channels: map[string]*channelLease{}, wake: make(chan struct{}, 1), formToken: token()}, nil
 }
 
 func (s *Service) handler() http.Handler {
 	mux := http.NewServeMux()
 	mcpHandler := s.mcpHTTP()
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+	protocol := func(w http.ResponseWriter, r *http.Request) {
 		if !equal(bearer(r), s.cfg.AgentToken) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="antenna"`)
 			httpProblem(w, 401, "agent credentials required")
 			return
 		}
 		mcpHandler.ServeHTTP(w, r)
+	}
+	mux.HandleFunc("/mcp", protocol)
+	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == "GET" || r.Method == "HEAD") && !strings.Contains(r.Header.Get("Accept"), "text/event-stream") && r.Header.Get("Mcp-Session-Id") == "" && r.Header.Get("Mcp-Protocol-Version") == "" {
+			s.landing(w, r)
+			return
+		}
+		protocol(w, r)
 	})
+	if s.cfg.DemoPassword != "" {
+		mux.HandleFunc("/_demo/peripherals", s.demoPeripherals)
+	}
 	mux.HandleFunc("GET /v1/device/ws", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		if s.closing {
@@ -310,8 +338,11 @@ func (s *Service) snapshot(device string) (Object, error) {
 	var b string
 	var seen int64
 	err := s.db.QueryRow("SELECT snapshot,last_seen FROM devices WHERE id=?", device).Scan(&b, &seen)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, problem("DEVICE_NOT_FOUND", "device has not sent a valid hello")
+	}
+	if err != nil {
+		return nil, err
 	}
 	o := parseObject(b)
 	o["last_seen"] = iso(time.Unix(seen, 0))
