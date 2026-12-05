@@ -19,6 +19,7 @@ import zipfile
 
 import requests
 from websockets.sync.client import connect
+from production_config import DEFAULT_RELAY_ENV, PRODUCTION_ORIGIN, read_relay_env
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / ".local/run"
@@ -30,14 +31,20 @@ COLORS = ("red", "green", "blue")
 
 
 class Client:
-    def __init__(self):
-        self.env = json.loads((RUN / "relay.json").read_text(encoding="utf-8"))
+    def __init__(self, *, origin=None, agent_token=None, ca_file=None):
+        if origin is None and agent_token is None:
+            local = json.loads((RUN / "relay.json").read_text(encoding="utf-8"))
+            origin = local["ANTENNA_BASE_URL"]
+            agent_token = local["ANTENNA_AGENT_TOKEN"]
+            ca_file = ca_file or RUN / "ca.pem"
+        if not origin or not agent_token:
+            raise ValueError("Both the Relay origin and the agent credential are required")
         self.http = requests.Session()
         self.http.trust_env = False
-        self.http.verify = str(RUN / "ca.pem")
-        self.url = self.env["ANTENNA_BASE_URL"] + "/mcp"
+        self.http.verify = str(ca_file) if ca_file else True
+        self.url = origin.rstrip("/") + "/mcp"
         self.headers = {
-            "Authorization": "Bearer " + self.env["ANTENNA_AGENT_TOKEN"],
+            "Authorization": "Bearer " + agent_token,
             "Accept": "application/json, text/event-stream",
         }
         self.counter = 0
@@ -46,6 +53,7 @@ class Client:
             "capabilities": {},
             "clientInfo": {"name": "antenna-board-test", "version": "1"},
         })
+        self.server_info = init["serverInfo"]
         self.headers["MCP-Protocol-Version"] = init["protocolVersion"]
         self.rpc("notifications/initialized", {}, notification=True)
 
@@ -150,6 +158,31 @@ def wait_for_board(client, args):
             if board.get("online") or args.inspect or time.monotonic() >= deadline:
                 return board
         time.sleep(2)
+
+
+def verify_production_boot(serial_boot, wait_seconds, env_file):
+    creds = read_relay_env(env_file, ("ANTENNA_DEVICE_ID", "ANTENNA_AGENT_TOKEN"))
+    client = Client(origin=PRODUCTION_ORIGIN, agent_token=creds["ANTENNA_AGENT_TOKEN"])
+    device = creds["ANTENNA_DEVICE_ID"]
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            board = client.tool("inspect_device", device_id=device)
+        except RuntimeError as exc:
+            if "DEVICE_NOT_FOUND" not in str(exc):
+                raise
+        else:
+            if board.get("online") and board.get("boot_id") == str(serial_boot):
+                if board.get("device_id") != device or board.get("target") != "esp32s3":
+                    raise RuntimeError("Unexpected production board identity")
+                if board["active_deployment"] is not None:
+                    raise RuntimeError("Production board still has an active deployment")
+                print(json.dumps({key: board[key] for key in
+                                  ("device_id", "boot_id", "online", "active_deployment")}))
+                return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Production Relay did not report the expected USB boot online")
+        time.sleep(1)
 
 
 def echo_object(client, device, dep, size):
@@ -282,7 +315,12 @@ def run(client, args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deployments", type=int, default=20)
-    parser.add_argument("--inspect", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inspect", action="store_true")
+    mode.add_argument("--verify-production-boot", type=uuid.UUID, metavar="USB_BOOT_ID",
+                      help="Confirm that the production board matches this boot ID and has no module")
+    parser.add_argument("--env-file", type=Path, default=DEFAULT_RELAY_ENV,
+                        help="Credential file for --verify-production-boot")
     parser.add_argument("--cc", default="xtensa-esp32s3-elf-gcc")
     parser.add_argument(
         "--wait-seconds", type=int, default=0,
@@ -291,5 +329,8 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if options.deployments < 2 or options.wait_seconds < 0:
         parser.error("--deployments must be at least 2 and --wait-seconds must be nonnegative")
-    run(Client(), options)
+    if options.verify_production_boot:
+        verify_production_boot(options.verify_production_boot, options.wait_seconds, options.env_file)
+    else:
+        run(Client(), options)
 
