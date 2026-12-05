@@ -1,66 +1,183 @@
-# Deploy the Relay on Linux
+# Deploy the Relay with Docker Compose and Nginx
 
-Run one Relay process with a stable DNS name, a server TLS certificate for that name, and a persistent disk. MCP, uploads, downloads and device or client WebSockets share the same origin. The agent's build environment needs to reach the HTTPS origin to PUT bytes. The board only needs outbound network access.
+Run one Relay per data volume. On the same host, Nginx accepts public HTTPS and WSS on port 443 and forwards requests to `127.0.0.1:18080`. The device, MCP client and SDK build environment all use the same public origin. Only Nginx needs the server certificate and key.
 
-## Build and configure
+## Start the production Relay on Arch Linux
 
-Install Go 1.25 or newer, a C compiler with the platform's libc headers, and Python with cryptography. From a source checkout, package the SDK and build the Relay for the host.
+Point the relay's DNS name at the host, allow inbound TCP 443, and provision its certificate through your existing Nginx infrastructure. Install Docker and Compose and start the daemon. The remaining Docker commands assume the operator has access to the daemon.
 
 ```sh
-python3 scripts/local_setup.py --package-only
-(cd relay && CGO_ENABLED=1 go build -trimpath -o ../build-relay .)
+sudo pacman -Syu --needed docker docker-compose
+sudo systemctl enable --now docker
+mkdir -p ~/antenna && cd ~/antenna
+curl -fLO https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.1.1/compose.yaml
 ```
 
-Create an unprivileged system user named `antenna`. Install `build-relay` as `/opt/antenna/relay` and copy the entire `skills/` tree including its generated SDK attachment to `/opt/antenna/skills/`. Provision independently generated agent, device and webhook credentials. Store the following in `/etc/antenna/relay.env` with restricted permissions. Replace the example domain and markers before starting the service.
+From this directory create a private `.env` file. On a new installation, replace `relay.example.org` with the certificate's name and generate independent credentials once. When migrating a deployment, use its existing origin, device ID and credentials.
 
-```ini
-ANTENNA_LISTEN=:443
+```sh
+umask 077
+cat > .env <<EOF
+ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.1.1
 ANTENNA_BASE_URL=https://relay.example.org
-ANTENNA_TLS_CERT=/etc/antenna/tls/fullchain.pem
-ANTENNA_TLS_KEY=/etc/antenna/tls/privkey.pem
 ANTENNA_DEVICE_ID=board-demo
-ANTENNA_AGENT_TOKEN=<random-agent-credential>
-ANTENNA_DEVICE_TOKEN=<random-device-credential>
-ANTENNA_DATA_DIR=/var/lib/antenna
-ANTENNA_SKILLS_DIR=/opt/antenna/skills
-ANTENNA_WEBHOOK_URL=https://agent.example.org/events
-ANTENNA_WEBHOOK_TOKEN=<shared-webhook-credential>
+ANTENNA_AGENT_TOKEN=$(openssl rand -hex 32)
+ANTENNA_DEVICE_TOKEN=$(openssl rand -hex 32)
+EOF
+docker compose config --quiet
+docker compose pull relay
+docker compose up -d relay
+docker compose logs --tail=30 relay
 ```
 
-A minimal systemd unit for `/etc/systemd/system/antenna.service` follows. Give the service user read access to the server certificate chain and its private key. Arrange certificate renewal and a service restart after renewal.
+The image supports Linux AMD64 and ARM64 and includes the downloadable SDK. The container runs as UID/GID `10001:10001` and stores SQLite and object files in the `relay-data` named volume. Keep the Compose project directory or project name stable so future invocations select the same volume. The optional `ANTENNA_PORT` changes the published loopback port. If you set it, also update the Nginx upstream below.
 
-```ini
-[Unit]
-Description=Antenna MCP Relay
-After=network-online.target
+## Configure production Nginx
 
-[Service]
-User=antenna
-Group=antenna
-EnvironmentFile=/etc/antenna/relay.env
-ExecStart=/opt/antenna/relay
-StateDirectory=antenna
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-UMask=0077
-Restart=on-failure
+Save the following `location` block as `/etc/nginx/snippets/antenna-location.conf`. Create the snippets directory if needed. A single location handles MCP, uploads, file downloads, device connections and duplex channels.
 
-[Install]
-WantedBy=multi-user.target
+### Proxy directives
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:18080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $antenna_connection;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+    client_max_body_size 1m;
+}
 ```
 
-Reload systemd, enable and start `antenna.service`, and permit inbound TCP 443 in the host and hosting provider firewall. Inspect the journal for the listener and the authenticated device hello. Back up `/var/lib/antenna` as one coherent SQLite database and object set. For a filesystem copy, stop the service first. Restore that directory with the service account as owner.
+Add the following to the existing `http` context. Set `server_name` and both certificate paths to match your installation. The `map` handles both ordinary HTTP requests and WebSocket upgrades. Keeping the original Host, including its port, also preserves same-origin checks.
 
-## Point the board and agent at the public origin
+```nginx
+map $http_upgrade $antenna_connection {
+    default upgrade;
+    ''      close;
+}
 
-On the board build host, create a private provisioning file with `ssid`, `password`, `device_id`, `device_token`, `relay_url` and `ca_file`. Set `relay_url` to `wss://relay.example.org/v1/device/ws` and `ca_file` to a PEM trust anchor for the server chain. The firmware verifies the certificate name and chain. Build with `scripts/firmware-build.ps1 -ProvisionFile <path> -FlashPort COM6`.
+server {
+    listen 443 ssl;
+    server_name relay.example.org;
 
-Configure the agent for Streamable HTTP at `https://relay.example.org/mcp` and provide its bearer token. Verify `tools/list`, `inspect_device`, the platform skill download, and one complete upload and board invocation. A cloud build sandbox retrieves the SDK with the attachment-specific token and runs the digest-pinned container command in the platform skill.
+    ssl_certificate     /etc/letsencrypt/live/relay.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/relay.example.org/privkey.pem;
+    include /etc/nginx/snippets/antenna-location.conf;
+}
+```
 
-## Webhook contract
+Validate and reload using your infrastructure's normal procedure. On Arch with a systemd-managed Nginx, run the following commands.
 
-The Relay POSTs authenticated JSON to the configured URL and sets `Idempotency-Key` to the device/event identity. The body includes device_id, event_id, deployment_id, name, uptime_ms, payload and output_ids. The receiver authenticates the token, durably accepts the idempotency key and associated work, and returns a 2xx response. Repeated delivery of the same key must return success without creating another run. Bind the device to its authorized conversation at the receiving host.
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+curl -sS -o /dev/null -w '%{http_code}\n' https://relay.example.org/mcp
+```
 
-For local validation, `go run ./cmd/webhook` from `relay/` starts the reference receiver. Set `ANTENNA_WEBHOOK_TOKEN`, `ANTENNA_DATA_DIR` and optionally `ANTENNA_WEBHOOK_LISTEN` (default `127.0.0.1:8181`). The receiver logs accepted event IDs and persists receipts to `webhook.db`. A production host can enqueue its actual agent run in the same durable acceptance transaction.
+The unauthenticated request should return `401`. A `502` points to a problem reaching the container. Check `docker compose ps`, the published loopback port and the Nginx error log.
 
+## Run temporary Nginx for development
+
+From a source checkout on Arch, install `nginx`, `python-cryptography` and the Docker packages above. Start the Docker daemon. Choose the host's LAN IPv4 address reachable by the board. Reuse an existing `.local/run/relay.json` and valid host certificates, or generate them with your LAN address and SSID.
+
+```sh
+python scripts/local_setup.py --provision-only --ip 192.168.1.23 --ssid 'Your Wi-Fi'
+```
+
+The command prompts for the Wi-Fi password and generates the board credentials and LAN certificates. Configure Compose with just the relay settings needed for this demo. This example uses the published image. For an image from the current checkout, first run `docker build -t antenna-relay:dev .` and `export ANTENNA_IMAGE=antenna-relay:dev` in the same shell.
+
+```sh
+umask 077
+python - <<'PY'
+import json
+from pathlib import Path
+
+run = Path(".local/run")
+env = json.loads((run / "relay.json").read_text())
+keys = ("ANTENNA_BASE_URL", "ANTENNA_AGENT_TOKEN", "ANTENNA_DEVICE_TOKEN", "ANTENNA_DEVICE_ID")
+(run / "compose.env").write_text("".join(f"{key}={env[key]}\n" for key in keys))
+PY
+docker compose -p antenna-dev --env-file .local/run/compose.env up -d
+```
+
+The following starts a separate Nginx master with its own PID, logs and temporary files. Run it from the same checkout. Port 8443 must be available and reachable from the board. The command extracts the same proxy directives used in production from this guide.
+
+```sh
+run_dir="$PWD/.local/run"
+nginx_dir="$run_dir/nginx"
+mkdir -p "$nginx_dir"
+awk '/^### Proxy directives$/{found=1} found && /^```nginx$/{copy=1;next} copy && /^```$/{exit} copy' \
+    docs/cloud-deployment.md > "$nginx_dir/location.conf"
+cat > "$nginx_dir/nginx.conf" <<EOF
+pid nginx.pid;
+error_log error.log;
+events {}
+http {
+    access_log access.log;
+    client_body_temp_path client_body;
+    proxy_temp_path proxy_temp;
+    fastcgi_temp_path fastcgi_temp;
+    uwsgi_temp_path uwsgi_temp;
+    scgi_temp_path scgi_temp;
+    map \$http_upgrade \$antenna_connection { default upgrade; '' close; }
+    server {
+        listen 8443 ssl;
+        server_name localhost;
+        ssl_certificate "$run_dir/server.pem";
+        ssl_certificate_key "$run_dir/server-key.pem";
+        include location.conf;
+    }
+}
+EOF
+nginx -p "$nginx_dir/" -c nginx.conf -e stderr -t &&
+    nginx -p "$nginx_dir/" -c nginx.conf -e stderr
+curl --cacert "$run_dir/ca.pem" -sS -o /dev/null -w '%{http_code}\n' https://localhost:8443/mcp
+```
+
+Expect `401` from the check. MCP clients use the configured LAN origin and trust `.local/run/ca.pem`. Use the generated `.local/run/provision.json` when building the board firmware. These commands stop the demo and retain its data.
+
+```sh
+nginx -p "$nginx_dir/" -c nginx.conf -e stderr -s quit
+docker compose -p antenna-dev --env-file .local/run/compose.env down
+```
+
+The Windows launcher continues to use `ANTENNA_TLS_MODE=direct` by default. It requires the certificate and key on the Relay itself. Compose explicitly selects `proxy` mode and keeps its HTTP listener behind the host's loopback port mapping.
+
+## Connect the device and MCP client
+
+On the board build host, provide a private provisioning file with `ssid`, `password`, `device_id`, `device_token`, `relay_url` and `ca_file`. Use `wss://relay.example.org/v1/device/ws` and a PEM trust anchor for the Nginx certificate chain. The firmware checks the name, validity dates and chain. The board needs DNS, time synchronization and outbound access to the relay. On the existing Windows build host run `./scripts/firmware-build.ps1 -ProvisionFile <path> -FlashPort COM6` with the actual provisioning path and serial port.
+
+Set the MCP client's Streamable HTTP endpoint to `https://relay.example.org/mcp` with `Authorization: Bearer <agent-token>`. Verify `tools/list`, then call `get_skill` with `skill_id` set to `platform/antenna-s3-build@1`. Download its returned HTTPS URL using the attachment's `download_token` and verify the advertised SHA-256. With a connected board, use `inspect_device`, upload an input and open the module's WSS channel.
+
+## Optional webhook delivery
+
+Set `ANTENNA_WEBHOOK_URL` to a reachable HTTPS receiver and `ANTENNA_WEBHOOK_TOKEN` to its independent shared credential in `.env`. Apply changes with `docker compose up -d relay`. Leave both values empty to run without a receiver. The container's loopback address belongs to the container itself.
+
+The Relay sends an authenticated JSON POST with `Idempotency-Key` set to `device_id/event_id`. The body includes `device_id`, `event_id`, `deployment_id`, `name`, `uptime_ms`, `payload` and `output_ids`. Bind the device to its authorized conversation at the receiver. Durably accept the idempotency key and associated work before replying with 2xx. A retry of the same event should return success without creating another run. The native LAN demo includes a reference receiver in `relay/cmd/webhook`.
+
+## Back up, migrate and upgrade
+
+Stop the Relay before copying data. Back up the **entire** mounted directory as one unit, including the SQLite database, any WAL files and `objects/`. Keep the Compose settings and credentials in a separate private backup.
+
+```sh
+umask 077
+docker compose stop relay
+docker compose run --rm --no-deps -T --entrypoint tar relay \
+    -C /var/lib/antenna -cf - . > relay-data.tar
+docker compose start relay
+```
+
+To restore, set up a **fresh, empty** Compose volume with the intended `.env`. Run the following from its project directory. For migration from the old systemd deployment, first stop the old service, archive the contents of its `ANTENNA_DATA_DIR` using `tar -C /var/lib/antenna -cf <backup-path> .`, and use that archive here. The restore runs as the container user. Request fresh short-lived file tickets after a path or operating system change.
+
+```sh
+docker compose run --rm --no-deps -T --entrypoint tar relay \
+    -C /var/lib/antenna --no-same-owner -xf - < relay-data.tar
+docker compose up -d relay
+docker compose logs --tail=30 relay
+```
+
+Before upgrading, record the deployed image reference and take a backup. Select the new release's Compose file and matching `ANTENNA_IMAGE` in `.env`, then run `docker compose pull relay` and `docker compose up -d relay`. Verify MCP and the SDK download through Nginx. To roll back, restore the previous image reference and matching Compose file and repeat those commands. If a release changes the on-disk format, restore its pre-upgrade backup into a fresh volume first.

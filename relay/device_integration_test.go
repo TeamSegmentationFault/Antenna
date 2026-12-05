@@ -24,13 +24,15 @@ type testAgentTransport struct{ trusted http.RoundTripper }
 func (tr testAgentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
 	req.Header.Set("Authorization", "Bearer test-agent")
+	req.Header.Set("Origin", req.URL.Scheme+"://"+req.URL.Host)
 	return tr.trusted.RoundTrip(req)
 }
 
 type deviceHarness struct {
 	t       *testing.T
 	ctx     context.Context
-	server  *httptest.Server
+	origin  string
+	http    *http.Client
 	service *Service
 	agent   *mcp.ClientSession
 	dial    websocket.Dialer
@@ -51,7 +53,7 @@ func newDeviceHarness(t *testing.T, hook string) *deviceHarness {
 	var workers sync.WaitGroup
 	workers.Go(func() { service.work(ctx) })
 	workers.Go(func() { service.dispatch(ctx) })
-	h := &deviceHarness{t: t, ctx: ctx, server: server, service: service,
+	h := &deviceHarness{t: t, ctx: ctx, origin: server.URL, http: server.Client(), service: service,
 		dial: websocket.Dialer{TLSClientConfig: &tls.Config{RootCAs: server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}}}
 	t.Cleanup(func() {
 		if h.board != nil {
@@ -65,14 +67,20 @@ func newDeviceHarness(t *testing.T, hook string) *deviceHarness {
 		server.Close()
 		_ = service.db.Close()
 	})
+	h.connectAgent()
+	return h
+}
+
+func (h *deviceHarness) connectAgent() {
+	h.t.Helper()
 	client := mcp.NewClient(&mcp.Implementation{Name: "device-integration", Version: "1"}, nil)
-	h.agent, err = client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: testAgentTransport{server.Client().Transport}},
+	session, err := client.Connect(h.ctx, &mcp.StreamableClientTransport{
+		Endpoint: h.origin + "/mcp", HTTPClient: &http.Client{Transport: testAgentTransport{h.http.Transport}},
 		DisableStandaloneSSE: true, MaxRetries: -1}, nil)
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	return h
+	h.agent = session
 }
 
 func (h *deviceHarness) call(name string, args Object) (*mcp.CallToolResult, error) {
@@ -108,8 +116,8 @@ func (h *deviceHarness) rejected(name string, args Object, code string) {
 
 func (h *deviceHarness) connect(boot string, active any) {
 	h.t.Helper()
-	url := "wss" + strings.TrimPrefix(h.server.URL, "https") + "/v1/device/ws"
-	board, _, err := h.dial.DialContext(h.ctx, url, http.Header{"Authorization": {"Bearer test-device"}})
+	url := "wss" + strings.TrimPrefix(h.origin, "https") + "/v1/device/ws"
+	board, _, err := h.dial.DialContext(h.ctx, url, http.Header{"Authorization": {"Bearer test-device"}, "Origin": {h.origin}})
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -146,6 +154,24 @@ func (h *deviceHarness) read(kind string) Object {
 	return msg
 }
 
+func (h *deviceHarness) openChannel(deployment, name string) Object {
+	h.t.Helper()
+	type opening struct {
+		result *mcp.CallToolResult
+		err    error
+	}
+	opened := make(chan opening, 1)
+	channelArgs := Object{"device_id": "board-demo", "deployment_id": deployment, "channel_name": name}
+	go func() { r, e := h.call("open_channel", channelArgs); opened <- opening{r, e} }()
+	open := h.read("channel.open")
+	h.send(Object{"type": "channel.opened", "channel_id": open["channel_id"], "ok": true})
+	o := <-opened
+	if o.err != nil || o.result.IsError {
+		h.t.Fatalf("open_channel: %v, %v", o.result, o.err)
+	}
+	return asObject(o.result.StructuredContent)
+}
+
 func (h *deviceHarness) waitJob(id any, state string) Object {
 	h.t.Helper()
 	var job Object
@@ -166,7 +192,7 @@ func (h *deviceHarness) status(method, url, token string, body io.Reader, want i
 		h.t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := h.server.Client().Do(req)
+	resp, err := h.http.Do(req)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -247,8 +273,8 @@ func TestDeviceRecoveryAndEventDelivery(t *testing.T) {
 	}))
 	t.Cleanup(webhook.Close)
 	h := newDeviceHarness(t, webhook.URL)
-	h.status("POST", h.server.URL+"/mcp", "test-device", nil, 401)
-	h.status("GET", h.server.URL+"/v1/device/ws", "test-agent", nil, 401)
+	h.status("POST", h.origin+"/mcp", "test-device", nil, 401)
+	h.status("GET", h.origin+"/v1/device/ws", "test-agent", nil, 401)
 	h.connect("boot-1", nil)
 	if o := h.tool("inspect_device", Object{}); o["online"] != true || o["boot_id"] != "boot-1" {
 		t.Fatalf("wrong snapshot: %v", o)
@@ -322,20 +348,7 @@ func TestDeviceRecoveryAndEventDelivery(t *testing.T) {
 		t.Fatalf("delivery ledger: delivered=%d attempts=%d", delivered, tries)
 	}
 
-	type opening struct {
-		result *mcp.CallToolResult
-		err    error
-	}
-	opened := make(chan opening, 1)
-	channelArgs := Object{"device_id": "board-demo", "deployment_id": deploy["deployment_id"], "channel_name": "board_io"}
-	go func() { r, e := h.call("open_channel", channelArgs); opened <- opening{r, e} }()
-	open := h.read("channel.open")
-	h.send(Object{"type": "channel.opened", "channel_id": open["channel_id"], "ok": true})
-	o := <-opened
-	if o.err != nil || o.result.IsError {
-		t.Fatalf("open_channel: %v, %v", o.result, o.err)
-	}
-	lease := asObject(o.result.StructuredContent)
+	lease := h.openChannel(asString(deploy["deployment_id"]), "board_io")
 	url := "https" + strings.TrimPrefix(asString(lease["ws_url"]), "wss")
 	h.status("GET", url, "test-agent", nil, 401)
 	// Fill the bounded telemetry queue before attaching a consumer. An event
@@ -373,7 +386,7 @@ func TestDeviceRecoveryAndEventDelivery(t *testing.T) {
 	_ = h.board.Close()
 	h.connect("boot-2", nil)
 	h.status("GET", url, asString(lease["channel_token"]), nil, 401)
-	h.rejected("open_channel", channelArgs, "STALE_DEPLOYMENT")
+	h.rejected("open_channel", Object{"device_id": "board-demo", "deployment_id": deploy["deployment_id"], "channel_name": "board_io"}, "STALE_DEPLOYMENT")
 	invoke["request_id"] = "new-request-on-old-deployment"
 	h.rejected("invoke_module", invoke, "STALE_DEPLOYMENT")
 	if o := h.tool("inspect_device", Object{}); o["active_deployment"] != nil || o["boot_id"] != "boot-2" {
