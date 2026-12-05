@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "antenna_runtime.h"
+#include "inventory.h"
+#include "module_diagnostics.h"
+#include "module_store.h"
 #include "cJSON.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
@@ -13,6 +16,7 @@
 #include "esp_random.h"
 #include "esp_psram.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "psa/crypto.h"
 #include "private_provision.h"
 #include "relay_transport.h"
@@ -23,14 +27,19 @@
 #define MAX_INPUTS 4
 #define MAX_CHANNELS 4
 #define EVENT_QUEUE 16
-#define BUILD_PROFILE "antenna-s3-build@1"
-#define HOST_ABI "antenna-host@1"
-#define INVENTORY_REVISION 1
+#define BUILD_PROFILE "antenna-s3-build@2"
+#define HOST_ABI "antenna-host@2"
+#define HEALTH_MS 30000
 #define HEADER_SIZE 21
 
 static const char *TAG = "protocol";
 static char boot_id[37], deployment[ID_CAP], artifact[ID_CAP], active_hash[65];
-static bool welcomed;
+static bool welcomed, completed_cleanly;
+static module_slot_t trial;
+static uint8_t *trial_data;
+static int64_t trial_started;
+static int running_slot = -1;
+static char persistence_error[96], activation_job[ID_CAP];
 
 typedef struct {
     bool ready, elf;
@@ -48,6 +57,12 @@ typedef struct {
     antenna_channel_policy_t policy;
 } channel_t;
 static channel_t channels[MAX_CHANNELS];
+typedef struct {
+    char channel_id[37];
+    uint8_t *data;
+    size_t len;
+} pending_frame_t;
+static pending_frame_t frames[MAX_CHANNELS];
 
 typedef struct {
     char transfer[37], object[45], job[ID_CAP], dep[ID_CAP];
@@ -163,6 +178,54 @@ static cJSON *active(void)
     add_manifest(m);
     return m;
 }
+static int previous_slot(void)
+{
+    return module_other_healthy(running_slot);
+}
+static cJSON *stored_identity(int i)
+{
+    if (i < 0) return cJSON_CreateNull();
+    const module_slot_t *s=&module_catalog()->slots[i];
+    cJSON *m=cJSON_CreateObject();
+    cJSON_AddStringToObject(m,"deployment_id",s->deployment);
+    cJSON_AddStringToObject(m,"artifact_id",s->artifact);
+    cJSON_AddStringToObject(m,"sha256",s->sha256);
+    cJSON_AddNumberToObject(m,"size_bytes",s->size);
+    cJSON_AddNumberToObject(m,"inventory_mask_at_deploy",s->inventory_mask);
+    return m;
+}
+static void add_store_state(cJSON *m)
+{
+    cJSON_AddItemToObject(m,"active_deployment",active());
+    cJSON_AddItemToObject(m,"previous_deployment",stored_identity(previous_slot()));
+    cJSON *p=cJSON_AddObjectToObject(m,"persistence");
+    const char *state=trial_data ? "probation" : (running_slot>=0 ? "confirmed" :
+        (module_catalog()->disabled ? "disabled" : (completed_cleanly ? "completed" : "idle")));
+    if (persistence_error[0]) state="failed";
+    cJSON_AddStringToObject(p,"state",state);
+    int current=module_current();
+    cJSON_AddBoolToObject(p,"autostart",!module_catalog()->disabled && current>=0);
+    cJSON_AddItemToObject(p,"current",stored_identity(module_current()));
+    cJSON_AddNumberToObject(p,"probation_ms",HEALTH_MS);
+    if (*persistence_error) cJSON_AddStringToObject(p,"error",persistence_error);
+    cJSON_AddItemToObject(m,"last_crash",module_diag_crash());
+    const module_catalog_t *catalog=module_catalog();
+    if (*catalog->stopped_request) {
+        cJSON *last=cJSON_AddObjectToObject(m,"last_control");
+        cJSON_AddStringToObject(last,"operation","module.stop");
+        cJSON_AddStringToObject(last,"job_id",catalog->stopped_job);
+        cJSON_AddStringToObject(last,"request_id",catalog->stopped_request);
+        cJSON_AddBoolToObject(last,"ok",true);
+    }
+}
+static void status_update(void)
+{
+    if (!welcomed) return;
+    cJSON *m=message("device.status");
+    cJSON_AddStringToObject(m,"boot_id",boot_id);
+    add_store_state(m);
+    send_message(m);
+}
 static cJSON *add_metrics(cJSON *m)
 {
     uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -182,28 +245,13 @@ static void hello(void)
     cJSON_AddStringToObject(m, "board_profile", "esp32s3-devkitc-1-n16r8@1.1");
     cJSON_AddStringToObject(m, "build_profile", BUILD_PROFILE);
     cJSON_AddStringToObject(m, "host_abi", HOST_ABI);
-    cJSON_AddNumberToObject(m, "inventory_revision", INVENTORY_REVISION);
-    cJSON_AddStringToObject(m, "identity_source", "static_config");
+    cJSON_AddNumberToObject(m, "inventory_revision", inventory_revision());
+    cJSON_AddStringToObject(m, "identity_source", "demo_config");
+    const char *features[]={"inventory.apply","module.stop","module.rollback","device.reboot"};
+    cJSON_AddItemToObject(m,"features",cJSON_CreateStringArray(features,4));
     cJSON_AddStringToObject(cJSON_AddObjectToObject(m, "skill_ids"), "platform", "platform/" BUILD_PROFILE);
-    cJSON *list = cJSON_AddArrayToObject(m, "peripherals");
-    const struct { const char *id, *model, *skill, *kind, *signal; int pin; } wiring[] = {
-        {"boot_button", "espressif.devkitc.boot-button", "device/devkitc-boot-button@1", "gpio", "signal", 0},
-        {"rgb_led", "espressif.devkitc.addressable-rgb", "device/devkitc-rgb@1", "rmt", "din", 38},
-    };
-    for (size_t i = 0; i < sizeof(wiring)/sizeof(wiring[0]); i++) {
-        cJSON *p = cJSON_CreateObject();
-        cJSON_AddItemToArray(list, p);
-        cJSON_AddStringToObject(p, "instance_id", wiring[i].id);
-        cJSON_AddStringToObject(p, "slot", "onboard");
-        cJSON_AddStringToObject(p, "model_id", wiring[i].model);
-        cJSON_AddStringToObject(p, "hw_revision", "1.1");
-        cJSON_AddStringToObject(p, "skill_id", wiring[i].skill);
-        cJSON *b = cJSON_AddObjectToObject(p, "binding");
-        cJSON_AddStringToObject(b, "kind", wiring[i].kind);
-        cJSON *s = cJSON_AddObjectToObject(b, "signals");
-        cJSON_AddNumberToObject(cJSON_AddObjectToObject(s, wiring[i].signal), "gpio", wiring[i].pin);
-    }
-    cJSON_AddItemToObject(m, "active_deployment", active());
+    cJSON_AddItemToObject(m,"peripherals",inventory_peripherals());
+    add_store_state(m);
     cJSON *limits = cJSON_AddObjectToObject(m, "limits");
     cJSON_AddNumberToObject(limits, "max_blob_bytes", MAX_BLOB);
     cJSON_AddNumberToObject(limits, "max_chunk_bytes", CHUNK_SIZE);
@@ -311,6 +359,72 @@ static void close_channel(channel_t *ch, bool notify)
     antenna_runtime_channel(ch->name, ANTENNA_CHANNEL_CLOSE, NULL, 0);
     *ch = (channel_t){0};
 }
+static void quiesce(void)
+{
+    for (size_t i=0; i<MAX_CHANNELS; i++) {
+        if (*channels[i].id) close_channel(&channels[i],welcomed);
+        free(frames[i].data);
+        frames[i]=(pending_frame_t){0};
+    }
+    /* A transport reply belongs to the old module, even when a fresh activation
+     * is loading the same bytes. */
+    if (*outgoing.transfer) {
+        antenna_runtime_reply_free(&outgoing.reply);
+        outgoing=(output_t){0};
+    }
+}
+static void clear_trial(void)
+{
+    free(trial_data);
+    trial_data=NULL;
+    trial=(module_slot_t){0};
+}
+static void set_live(const module_slot_t *s,int slot,const char *job)
+{
+    running_slot=slot;
+    strlcpy(deployment,s ? s->deployment : "",sizeof(deployment));
+    strlcpy(artifact,s ? s->artifact : "",sizeof(artifact));
+    strlcpy(active_hash,s ? s->sha256 : "",sizeof(active_hash));
+    strlcpy(activation_job,job ? job : "",sizeof(activation_job));
+    module_diag_live(s,job);
+}
+static bool resume_slot(int slot,const char *new_id,const char *job,char *error,size_t cap)
+{
+    uint8_t *image;
+    esp_err_t rc=module_store_read(slot,&image);
+    if (rc!=ESP_OK) {
+        snprintf(error,cap,"Stored ELF unavailable: %s",esp_err_to_name(rc));
+        if (rc==ESP_ERR_INVALID_CRC && slot>=0) module_store_quarantine(module_catalog()->slots[slot].deployment);
+        return false;
+    }
+    module_slot_t s=module_catalog()->slots[slot];
+    if (new_id) strlcpy(s.deployment,new_id,sizeof(s.deployment));
+    module_diag_prepare(&s,job,module_catalog()->slots[slot].deployment);
+    module_diag_job(job);
+    bool ok=antenna_runtime_deploy(image,s.size,error,cap)==0;
+    free(image);
+    if (!ok) {
+        if (antenna_runtime_healthy()) module_diag_job(NULL);
+        if (!antenna_runtime_manifest()) {
+            clear_trial();
+            deployment[0]=artifact[0]=active_hash[0]=0;
+            running_slot=-1;
+        }
+        return false;
+    }
+    clear_trial();
+    completed_cleanly=false;
+    set_live(&s,slot,job);
+    if (new_id && module_store_activate(slot,new_id)!=ESP_OK) {
+        snprintf(error,cap,"Failed to record rollback activation");
+        if (!antenna_runtime_stop(persistence_error,sizeof(persistence_error))) set_live(NULL,-1,NULL);
+        return false;
+    }
+    /* A rollback gets a new persisted identity after successful initialization. */
+    if (new_id) module_diag_stored(new_id);
+    *persistence_error=0;
+    return true;
+}
 static void receive_binary(const uint8_t *data, size_t len)
 {
     if (len < HEADER_SIZE || len > HEADER_SIZE + CHUNK_SIZE) { relay_disconnect(); return; }
@@ -355,7 +469,7 @@ static void deploy(const cJSON *m)
     const char *code = "INVALID_DEPLOYMENT";
     bool success = false;
     if (!cJSON_IsNumber(field(m,"inventory_revision")) ||
-        field(m,"inventory_revision")->valuedouble != INVENTORY_REVISION) {
+        field(m,"inventory_revision")->valuedouble != inventory_revision()) {
         code = "INVENTORY_CHANGED"; strcpy(error,"Inventory revision changed");
     } else if ((*deployment && (!expected || !cJSON_IsString(expected) || strcmp(deployment, expected->valuestring))) ||
                (!*deployment && !cJSON_IsNull(expected))) {
@@ -363,17 +477,37 @@ static void deploy(const cJSON *m)
     } else if (strcmp(str(m,"target"),"esp32s3") || strcmp(str(m,"build_profile"),BUILD_PROFILE) ||
                strcmp(str(m,"host_abi"),HOST_ABI)) {
         code = "INCOMPATIBLE_ARTIFACT"; strcpy(error,"Target, ABI or build profile mismatch");
+    } else if (*outgoing.transfer) {
+        code = "MODULE_BUSY"; strcpy(error,"The previous invocation is still returning its output");
     } else if (b->ready && !strcmp(b->dep,new_dep) && !strcmp(b->job,job) &&
                !strcmp(b->id,str(m,"artifact_id")) && !strcmp(b->hash,str(m,"sha256"))) {
-        for (size_t i = 0; i < MAX_CHANNELS; i++) if (*channels[i].id) close_channel(&channels[i], true);
+        module_slot_t incoming={.size=b->size,.inventory_mask=inventory_mask()};
+        strcpy(incoming.deployment,b->dep);
+        strcpy(incoming.artifact,b->id);
+        strcpy(incoming.sha256,b->hash);
+        module_diag_prepare(&incoming,job,NULL);
+        module_diag_job(job);
         code = "LOAD_FAILED";
         success = antenna_runtime_deploy(b->data,b->size,error,sizeof(error)) == 0;
         if (success) {
-            strcpy(deployment,b->dep);
-            strcpy(artifact,b->id);
-            strcpy(active_hash,b->hash);
+            clear_trial();
+            completed_cleanly=false;
+            trial=incoming;
+            trial_data=b->data;
+            b->data=NULL;
+            trial_started=now_ms();
+            set_live(&incoming,-1,job);
+            *persistence_error=0;
+            drop_blob(b);
+        } else if (antenna_runtime_healthy()) {
+            module_diag_job(NULL);
         } else if (!antenna_runtime_manifest()) {
-            deployment[0] = artifact[0] = active_hash[0] = 0;
+            clear_trial();
+            /* Failed init may still have a guard restart scheduled. Preserve its
+             * diagnostics until the timer actually reboots the resident image. */
+            deployment[0]=artifact[0]=active_hash[0]=0;
+            running_slot=-1;
+            module_store_disable();
         }
     }
     if (b->data && !strcmp(b->job,job)) drop_blob(b);
@@ -381,8 +515,8 @@ static void deploy(const cJSON *m)
     if (success) add_manifest(r);
     else {
         add_error(r,code,error);
-        cJSON_AddItemToObject(r,"active_deployment",active());
     }
+    add_store_state(r);
     ESP_LOGI(TAG, "Deployment %s %s; min internal %u, largest %u", new_dep,
              success ? "active" : error,
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL),
@@ -465,9 +599,11 @@ static void invoke(const cJSON *m)
     }
     if (!code) {
         char *json = cJSON_PrintUnformatted(args);
+        module_diag_job(job);
         if (!json || antenna_runtime_invoke(str(m,"operation"),json,inputs,count,&reply)) {
             code = "INVOKE_FAILED"; reason = *reply.error ? reply.error : "Module rejected invocation";
         }
+        module_diag_job(NULL);
         cJSON_free(json);
     }
     bool pending = false;
@@ -508,12 +644,6 @@ static void open_channel(const cJSON *m)
 
 /* Modules can retry a full slot. A declared drop_oldest channel keeps the
  * latest sample. No module callback waits for the network. */
-typedef struct {
-    char channel_id[37];
-    uint8_t *data;
-    size_t len;
-} pending_frame_t;
-static pending_frame_t frames[MAX_CHANNELS];
 static int queue_frame(const char *name, const uint8_t *data, size_t size)
 {
     if (size > CHUNK_SIZE || (!data && size)) return -EINVAL;
@@ -571,9 +701,25 @@ void device_protocol_init(void)
     uint8_t uuid[16];
     make_uuid(uuid,boot_id);
     ESP_LOGI(TAG, "Device %s boot_id=%s", ANTENNA_DEVICE_ID, boot_id);
-    const antenna_runtime_hooks_t hooks = {.event=record_event,.channel_send=queue_frame};
+    const antenna_runtime_hooks_t hooks = {.event=record_event,.channel_send=queue_frame,
+        .phase=module_diag_phase,.guard_fault=module_diag_guard,.log=module_diag_log,.quiesce=quiesce};
     ESP_ERROR_CHECK(psa_crypto_init() == PSA_SUCCESS ? ESP_OK : ESP_FAIL);
+    esp_err_t rc=module_store_init();
+    if (rc!=ESP_OK) snprintf(persistence_error,sizeof(persistence_error),"Module store: %s",esp_err_to_name(rc));
+    inventory_init();
+    module_diag_init(boot_id);
     ESP_ERROR_CHECK(antenna_runtime_init(&hooks) == 0 ? ESP_OK : ESP_FAIL);
+    int slot=module_current();
+    if (rc==ESP_OK && !module_catalog()->disabled && slot>=0) {
+        char error[128]={0};
+        uint8_t raw[16];
+        char activation[41]="dep-";
+        make_uuid(raw,activation+4);
+        if (!resume_slot(slot,activation,NULL,error,sizeof(error))) {
+            module_store_disable();
+            strlcpy(persistence_error,error,sizeof(persistence_error));
+        }
+    }
 }
 void device_protocol_online(void)
 {
@@ -592,6 +738,62 @@ void device_protocol_offline(void)
     antenna_runtime_reply_free(&outgoing.reply);
     outgoing = (output_t){0};
     next_event_send = 0;
+}
+
+static void apply_inventory(const cJSON *cmd)
+{
+    cJSON *r=message("inventory.result");
+    const cJSON *revision=field(cmd,"inventory_revision");
+    const char *error="Stop the active module before changing inventory";
+    bool ok=!*deployment && inventory_apply(revision,field(cmd,"peripheral_ids"),&error);
+    cJSON_AddNumberToObject(r,"inventory_revision",cJSON_IsNumber(revision) ? revision->valuedouble : 0);
+    cJSON_AddBoolToObject(r,"ok",ok);
+    if (ok) cJSON_AddItemToObject(r,"peripherals",inventory_peripherals());
+    else add_error(r,*deployment ? "MODULE_ACTIVE" : "INVENTORY_REJECTED",error);
+    send_message(r);
+    if (ok) status_update();
+}
+
+static void control(const cJSON *m,const char *type)
+{
+    const char *job=str(m,"job_id"),*new_id=str(m,"deployment_id");
+    const cJSON *guard=field(m,"expected_active");
+    const char *code=NULL;
+    char error[128]={0};
+    bool reboot=false;
+    const char *request=str(m,"request_id");
+    if (!*job || strlen(job)>=ID_CAP || !*request || strlen(request)>=ID_CAP) code="INVALID_CONTROL";
+    else if (strcmp(str(m,"expected_boot_id"),boot_id)) code="STALE_BOOT";
+    else if ((*deployment && (!cJSON_IsString(guard) || strcmp(deployment,guard->valuestring))) ||
+             (!*deployment && !cJSON_IsNull(guard))) code="STALE_DEPLOYMENT";
+    else if (*outgoing.transfer) code="MODULE_BUSY";
+    else if (!strcmp(type,"device.reboot")) reboot=true;
+    else if (!strcmp(type,"module.stop")) {
+        if (!*deployment) code="NO_ACTIVE_MODULE";
+        else if (module_store_disable()!=ESP_OK) code="PERSIST_FAILED";
+        else {
+            module_diag_job(job);
+            if (antenna_runtime_stop(error,sizeof(error))) code="STOP_FAILED";
+            else {
+                clear_trial();
+                set_live(NULL,-1,NULL);
+                *persistence_error=0;
+                if (module_store_stopped(job,request)!=ESP_OK) code="PERSIST_FAILED";
+            }
+        }
+    } else {
+        int slot=previous_slot();
+        if (!*new_id || strlen(new_id)>=ID_CAP) code="INVALID_CONTROL";
+        else if (slot<0 || strcmp(module_catalog()->slots[slot].deployment,str(m,"expected_previous"))) code="STALE_DEPLOYMENT";
+        else if (!resume_slot(slot,new_id,job,error,sizeof(error))) code="ROLLBACK_FAILED";
+    }
+    cJSON *r=message("module.result");
+    cJSON_AddStringToObject(r,"job_id",job);
+    cJSON_AddBoolToObject(r,"ok",!code);
+    if (code) add_error(r,code,*error ? error : code);
+    add_store_state(r);
+    send_message(r);
+    if (reboot) esp_restart();
 }
 
 void device_protocol_receive(bool binary, const uint8_t *data, size_t len)
@@ -613,6 +815,8 @@ void device_protocol_receive(bool binary, const uint8_t *data, size_t len)
         next_event_send = 0;
         ESP_LOGI(TAG, "Relay accepted device %s", ANTENNA_DEVICE_ID);
     } else if (!welcomed) relay_disconnect();
+    else if (!strcmp(type,"inventory.apply")) apply_inventory(m);
+    else if (!strcmp(type,"module.stop") || !strcmp(type,"module.rollback") || !strcmp(type,"device.reboot")) control(m,type);
     else if (!strcmp(type,"blob.begin")) begin_blob(m);
     else if (!strcmp(type,"deploy.begin")) deploy(m);
     else if (!strcmp(type,"app.invoke")) invoke(m);
@@ -632,8 +836,33 @@ void device_protocol_receive(bool binary, const uint8_t *data, size_t len)
 
 void device_protocol_tick(void)
 {
-    antenna_runtime_tick();
+    if (!antenna_runtime_completed()) antenna_runtime_tick();
+    bool completed=antenna_runtime_completed() && antenna_runtime_healthy();
+    if (trial_data && antenna_runtime_healthy() && (completed || now_ms()-trial_started>=HEALTH_MS)) {
+        esp_err_t rc=module_store_confirm(&trial,trial_data);
+        if (rc==ESP_OK) {
+            running_slot=module_current();
+            module_diag_stored(trial.deployment);
+        }
+        else snprintf(persistence_error,sizeof(persistence_error),"Could not confirm module: %s",esp_err_to_name(rc));
+        clear_trial();
+        if (!completed) status_update();
+    }
+    if (completed && !*outgoing.transfer) {
+        char error[128]={0};
+        if (!antenna_runtime_stop(error,sizeof(error))) {
+            set_live(NULL,-1,NULL);
+            completed_cleanly=true;
+        } else strlcpy(persistence_error,error,sizeof(persistence_error));
+        status_update();
+    }
     if (!welcomed) return;
+    cJSON *notice=module_diag_pop();
+    if (notice) {
+        cJSON_AddNumberToObject(notice,"v",1);
+        cJSON_AddStringToObject(notice,"type","job.diagnostic");
+        send_message(notice);
+    }
     int64_t now = now_ms();
     if (now >= next_event_send) {
         for (size_t i = 0; i < EVENT_QUEUE; i++)

@@ -52,6 +52,23 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.8.0
+  espressif/usb:
+    component_hash: 5bcbf1bde509faef0750bbae5595b38e91cbbbd9aa0e3d308be64f9279b78aa0
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    targets:
+    - esp32s2
+    - esp32s3
+    - esp32s31
+    - esp32p4
+    - esp32h4
+    - linux
+    version: 1.6.1
   idf:
     source:
       type: idf
@@ -60,6 +77,7 @@ direct_dependencies:
 - espressif/cjson
 - espressif/elf_loader
 - espressif/esp_websocket_client
-manifest_hash: c9d150b963826980b1f989d3feffbd15f0a61c3502030da17282ca3f5148f666
+- espressif/usb
+manifest_hash: beed3989995d5114ba087cf1e514aef36abe9eba1119dc6a0e9ec03bb5d0329d
 target: esp32s3
 version: 3.0.0

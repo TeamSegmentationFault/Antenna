@@ -9,6 +9,7 @@ void device_protocol_online(void);
 void device_protocol_offline(void);
 void device_protocol_receive(bool binary, const uint8_t *data, size_t len);
 void device_protocol_tick(void);
+void relay_worker_start(void);
 void relay_transport_start(void);
 bool relay_send(bool binary, const void *data, size_t len);
 void relay_disconnect(void);

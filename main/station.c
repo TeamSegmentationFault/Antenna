@@ -59,11 +59,12 @@ void app_main(void)
     ESP_LOGI(TAG, "CPU %d MHz, flash %" PRIu32 ", PSRAM %u, free internal %u",
              CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, flash_size, (unsigned)esp_psram_get_size(),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    ESP_ERROR_CHECK(nvs_flash_init());
+    relay_worker_start();
     if (!ANTENNA_PROVISIONED) {
         ESP_LOGW(TAG, "Device is unprovisioned; build with a local provisioning file");
         return;
     }
-    ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     ESP_ERROR_CHECK(esp_netif_create_default_wifi_sta() ? ESP_OK : ESP_ERR_NO_MEM);

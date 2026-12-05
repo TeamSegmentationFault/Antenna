@@ -132,6 +132,14 @@ static void worker(void *unused)
     }
 }
 
+void relay_worker_start(void)
+{
+    inbox = xQueueCreate(32, sizeof(packet_t));
+    assert(inbox);
+    BaseType_t started = xTaskCreatePinnedToCore(worker, "antenna-app", 16384, NULL, 5, NULL, 1);
+    assert(started == pdPASS);
+}
+
 void relay_transport_start(void)
 {
     static const char headers[] = "Authorization: Bearer " ANTENNA_DEVICE_TOKEN "\r\n";
@@ -146,11 +154,8 @@ void relay_transport_start(void)
         .network_timeout_ms = 5000, .enable_close_reconnect = true,
         .ping_interval_sec = 15, .pingpong_timeout_sec = 30,
     };
-    inbox = xQueueCreate(32, sizeof(packet_t));
     client = esp_websocket_client_init(&config);
-    assert(inbox && client);
+    assert(client);
     ESP_ERROR_CHECK(esp_websocket_register_events(client, WEBSOCKET_EVENT_ANY, ws_event, NULL));
-    BaseType_t started = xTaskCreatePinnedToCore(worker, "antenna-app", 16384, NULL, 5, NULL, 1);
-    assert(started == pdPASS);
     ESP_ERROR_CHECK(esp_websocket_client_start(client));
 }

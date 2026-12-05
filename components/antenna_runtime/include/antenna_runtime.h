@@ -10,6 +10,10 @@
 typedef struct {
     int (*event)(const char *name, const char *payload_json);
     int (*channel_send)(const char *name, const uint8_t *data, size_t len);
+    void (*phase)(const char *phase);
+    void (*guard_fault)(void);
+    void (*log)(const char *line);
+    void (*quiesce)(void);
 } antenna_runtime_hooks_t;
 
 typedef struct {
@@ -22,6 +26,11 @@ typedef struct {
 
 int antenna_runtime_init(const antenna_runtime_hooks_t *hooks);
 int antenna_runtime_deploy(const uint8_t *elf, size_t length, char *error, size_t error_cap);
+int antenna_runtime_stop(char *error, size_t error_cap);
+bool antenna_runtime_completed(void);
+bool antenna_runtime_healthy(void);
+void antenna_runtime_text_range(uintptr_t *base, size_t *size);
+uint32_t antenna_uptime_ms(void);
 const char *antenna_runtime_manifest(void);
 int antenna_runtime_invoke(const char *operation, const char *arguments_json,
                           const antenna_buffer_t *inputs, size_t input_count, antenna_reply_t *reply);

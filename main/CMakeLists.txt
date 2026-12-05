@@ -1,7 +1,8 @@
-idf_component_register(SRCS station.c relay_transport.c device_protocol.c
-    PRIV_REQUIRES antenna_runtime esp_wifi esp_event esp_netif nvs_flash spi_flash
+idf_component_register(SRCS station.c relay_transport.c device_protocol.c module_store.c module_diagnostics.c inventory.c
+    PRIV_REQUIRES antenna_runtime esp_wifi esp_event esp_netif nvs_flash spi_flash esp_partition
                   esp_psram esp_timer esp_hw_support lwip mbedtls
                   espressif__esp_websocket_client espressif__cjson)
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
 
 set(ANTENNA_PROVISION "${PROJECT_DIR}/.local/run/provision.json" CACHE FILEPATH "Local device provisioning JSON")
 set(ANTENNA_RELAY_PROFILE "production" CACHE STRING "Firmware Relay profile (production or lan)")

@@ -12,12 +12,13 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #define MAX_OBJECT (1024U * 1024U)
 #define MAX_JSON (12U * 1024U)
 
-int antenna_board_init(void);
-void antenna_board_release(void);
+extern const struct esp_elfsym antenna_native_symbols[];
 
 static antenna_runtime_hooks_t hooks;
 static esp_timer_handle_t watchdog;
@@ -27,6 +28,8 @@ static cJSON *manifest;
 static char *manifest_text;
 static bool starting;
 static bool quarantined;
+static bool completed;
+static TaskHandle_t worker;
 static int entry_status;
 static int (*original_entry)(int, char **);
 static cJSON *arguments;
@@ -57,12 +60,13 @@ static bool named_list(const cJSON *list)
 
 int antenna_register(const antenna_module_t *module)
 {
-    if (!starting || manifest || !module || module->abi_version != ANTENNA_ABI_VERSION ||
-        module->struct_size != sizeof(*module) || !module->invoke) return -EINVAL;
+    if (xTaskGetCurrentTaskHandle() != worker || !starting || manifest || !module ||
+        module->abi_version != ANTENNA_ABI_VERSION || module->struct_size != sizeof(*module)) return -EINVAL;
     cJSON *doc = parse_json(module->manifest_json);
     cJSON *ops = cJSON_GetObjectItemCaseSensitive(doc, "operations");
     cJSON *channels = cJSON_GetObjectItemCaseSensitive(doc, "channels");
-    if (!named_list(ops) || !named_list(channels) || (channels->child && !module->channel)) {
+    if (!named_list(ops) || !named_list(channels) || (ops->child && !module->invoke) ||
+        (channels->child && !module->channel)) {
         cJSON_Delete(doc);
         return -EINVAL;
     }
@@ -79,12 +83,12 @@ int antenna_register(const antenna_module_t *module)
 
 const char *antenna_arguments_json(void)
 {
-    return argument_text;
+    return xTaskGetCurrentTaskHandle() == worker ? argument_text : NULL;
 }
 
 int antenna_arg_i32(const char *field, int32_t *value)
 {
-    if (!field || !value) return -EINVAL;
+    if (xTaskGetCurrentTaskHandle() != worker || !field || !value) return -EINVAL;
     const cJSON *item = cJSON_GetObjectItemCaseSensitive(arguments, field);
     if (!cJSON_IsNumber(item) || item->valuedouble < INT32_MIN || item->valuedouble > INT32_MAX ||
         item->valuedouble != (int32_t)item->valuedouble) return -EINVAL;
@@ -94,7 +98,7 @@ int antenna_arg_i32(const char *field, int32_t *value)
 
 int antenna_return_json(const char *json)
 {
-    if (!reply || reply->value_json) return -EINVAL;
+    if (xTaskGetCurrentTaskHandle() != worker || !reply || reply->value_json) return -EINVAL;
     cJSON *value = parse_json(json);
     if (!value) return -EINVAL;
     cJSON_Delete(value);
@@ -104,7 +108,7 @@ int antenna_return_json(const char *json)
 
 int antenna_output(const char *media_type, const void *data, size_t size)
 {
-    if (!reply || reply->output_media_type[0] || !media_type || !*media_type ||
+    if (xTaskGetCurrentTaskHandle() != worker || !reply || reply->output_media_type[0] || !media_type || !*media_type ||
         strlen(media_type) >= sizeof(reply->output_media_type) ||
         (!data && size) || size > MAX_OBJECT) return -EINVAL;
     if (size) {
@@ -119,13 +123,15 @@ int antenna_output(const char *media_type, const void *data, size_t size)
 
 int antenna_fail(const char *message)
 {
-    if (reply && message) snprintf(reply->error, sizeof(reply->error), "%s", message);
+    if (xTaskGetCurrentTaskHandle() == worker && reply && message)
+        snprintf(reply->error, sizeof(reply->error), "%s", message);
     return -EINVAL;
 }
 
 int antenna_emit(const char *name, const char *json)
 {
-    if (starting || !manifest || !hooks.event || !name || !*name || strlen(name) > 96) return -EINVAL;
+    if (xTaskGetCurrentTaskHandle() != worker || starting || !manifest || !hooks.event ||
+        !name || !*name || strlen(name) > 96) return -EINVAL;
     cJSON *value = parse_json(json);
     if (!value) return -EINVAL;
     cJSON_Delete(value);
@@ -144,7 +150,8 @@ static cJSON *find_named(const char *key, const char *name)
 
 int antenna_channel_send(const char *name, const uint8_t *data, size_t size)
 {
-    if (!hooks.channel_send || !find_named("channels", name) || (!data && size)) return -EINVAL;
+    if (xTaskGetCurrentTaskHandle() != worker || !hooks.channel_send ||
+        !find_named("channels", name) || (!data && size)) return -EINVAL;
     return hooks.channel_send(name, data, size);
 }
 
@@ -166,60 +173,68 @@ bool antenna_runtime_channel_policy(const char *name, antenna_channel_policy_t *
     return policy->receive || policy->send;
 }
 
-int antenna_snprintf(char *dst, size_t capacity, const char *fmt, ...)
+uint32_t antenna_uptime_ms(void)
 {
-    va_list args;
-    va_start(args, fmt);
-    int result = vsnprintf(dst, capacity, fmt, args);
-    va_end(args);
-    return result;
+    return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
-static const struct esp_elfsym symbols[] = {
-    ESP_ELFSYM_EXPORT(antenna_register), ESP_ELFSYM_EXPORT(antenna_uptime_ms),
-    ESP_ELFSYM_EXPORT(antenna_button_pressed), ESP_ELFSYM_EXPORT(antenna_led_set),
-    ESP_ELFSYM_EXPORT(antenna_arguments_json), ESP_ELFSYM_EXPORT(antenna_arg_i32),
-    ESP_ELFSYM_EXPORT(antenna_return_json),
-    ESP_ELFSYM_EXPORT(antenna_output), ESP_ELFSYM_EXPORT(antenna_fail),
-    ESP_ELFSYM_EXPORT(antenna_emit), ESP_ELFSYM_EXPORT(antenna_channel_send),
-    ESP_ELFSYM_EXPORT(antenna_snprintf),
-    /* GCC can generate these calls for freestanding aggregate operations. */
-    ESP_ELFSYM_EXPORT(memcpy), ESP_ELFSYM_EXPORT(memmove), ESP_ELFSYM_EXPORT(memset),
-    ESP_ELFSYM_EXPORT(memcmp), ESP_ELFSYM_END,
-};
+int antenna_finish(void)
+{
+    if (xTaskGetCurrentTaskHandle() != worker || !manifest || quarantined) return -EINVAL;
+    completed = true;
+    return 0;
+}
+
+bool antenna_runtime_completed(void) { return completed; }
+bool antenna_runtime_healthy(void) { return manifest && !quarantined && !starting; }
+
+void antenna_runtime_text_range(uintptr_t *base, size_t *size)
+{
+    if (base) *base = esp_elf_runtime_base(&resident);
+    if (size) *size = resident.sec[ELF_SEC_TEXT].size;
+}
+
+int antenna_log(const char *line)
+{
+    if (!line || !hooks.log) return -EINVAL;
+    hooks.log(line);
+    return 0;
+}
 
 static void recover(void *unused)
 {
     (void)unused;
+    if (hooks.guard_fault) hooks.guard_fault();
     ESP_LOGE("antenna_runtime", "Module did not relinquish control; restarting resident firmware");
     esp_restart();
 }
 
-static void watch(void)
+static void watch(const char *phase)
 {
+    if (hooks.phase) hooks.phase(phase);
     ESP_ERROR_CHECK(esp_timer_start_once(watchdog, 5000000));
 }
 
 static void unwatch(void)
 {
     ESP_ERROR_CHECK(esp_timer_stop(watchdog));
+    if (hooks.phase) hooks.phase("idle");
 }
 
 int antenna_runtime_init(const antenna_runtime_hooks_t *h)
 {
     if (watchdog || !h) return -EINVAL;
-    int rc = antenna_board_init();
-    if (rc) return rc;
     const esp_timer_create_args_t timer = {.callback = recover, .name = "module_guard"};
-    rc = esp_timer_create(&timer, &watchdog);
+    int rc = esp_timer_create(&timer, &watchdog);
     if (rc) return rc;
-    rc = esp_elf_register_symbol(symbols);
+    rc = esp_elf_register_symbol(antenna_native_symbols);
     if (rc) {
         esp_timer_delete(watchdog);
         watchdog = NULL;
         return rc;
     }
     hooks = *h;
+    worker = xTaskGetCurrentTaskHandle();
     return 0;
 }
 
@@ -231,7 +246,7 @@ static bool within(size_t offset, size_t length, size_t size)
 static const char *validate(const uint8_t *image, size_t size)
 {
     static const unsigned char identity[] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
-    static const char profile[] = "antenna-host@1\0antenna-s3-build@1\0esp32s3";
+    static const char profile[] = "antenna-host@2\0antenna-s3-build@2\0esp32s3";
     elf32_hdr_t h;
     if (!image || size < sizeof h || size > MAX_OBJECT || (uintptr_t)image % 4) return "Invalid ELF buffer";
     memcpy(&h, image, sizeof h);
@@ -280,7 +295,66 @@ static void unload(void)
     manifest_text = NULL;
     callbacks = (antenna_module_t){0};
     esp_elf_deinit(&resident);
-    antenna_board_release();
+    resident = (esp_elf_t){0};
+    completed = false;
+}
+
+/* validate() has already checked section-table bounds. Resolve imports while
+ * the previous module, its channels and its peripheral transactions are live. */
+static int check_imports(const uint8_t *image, size_t size, char *error, size_t cap)
+{
+    elf32_hdr_t header;
+    memcpy(&header, image, sizeof header);
+    const unsigned dynamic_symbols = 11; /* ELF SHT_DYNSYM */
+    for (unsigned i = 0; i < header.shnum; i++) {
+        elf32_shdr_t table, strings;
+        memcpy(&table, image + header.shoff + i * sizeof table, sizeof table);
+        if (table.type != dynamic_symbols) continue;
+        if (table.link >= header.shnum || table.entsize != sizeof(elf32_sym_t) ||
+            table.size % sizeof(elf32_sym_t)) goto invalid;
+        memcpy(&strings, image + header.shoff + table.link * sizeof strings, sizeof strings);
+        if (strings.type != SHT_STRTAB || !within(strings.offset, strings.size, size)) goto invalid;
+        for (size_t j = 0; j < table.size; j += sizeof(elf32_sym_t)) {
+            elf32_sym_t symbol;
+            memcpy(&symbol, image + table.offset + j, sizeof symbol);
+            if (symbol.shndx != SHN_UNDEF || ELF_ST_BIND(symbol.info) != STB_GLOBAL) continue;
+            if (symbol.name >= strings.size) goto invalid;
+            const char *name = (const char *)image + strings.offset + symbol.name;
+            if (!memchr(name, 0, strings.size - symbol.name)) goto invalid;
+            if (*name && !esp_elf_find_symbol(name)) {
+                snprintf(error, cap, "Missing native import: %.92s", name);
+                return -ENOSYS;
+            }
+        }
+    }
+    return 0;
+invalid:
+    snprintf(error, cap, "Invalid ELF dynamic import table");
+    return -EINVAL;
+}
+
+static void quarantine(void)
+{
+    quarantined = true;
+    ESP_ERROR_CHECK(esp_timer_start_once(watchdog, 400000));
+}
+
+int antenna_runtime_stop(char *error, size_t cap)
+{
+    if (!error || !cap || !watchdog || quarantined) return -EINVAL;
+    error[0] = 0;
+    if (!manifest) return 0;
+    if (hooks.quiesce) hooks.quiesce();
+    watch("stop");
+    int rc = callbacks.stop ? callbacks.stop() : 0;
+    if (!rc) unload();
+    if (!rc) unwatch();
+    else {
+        ESP_ERROR_CHECK(esp_timer_stop(watchdog));
+        snprintf(error, cap, "Module stop failed (%d); restarting firmware", rc);
+        quarantine();
+    }
+    return rc;
 }
 
 static int capture_status(int argc, char **argv)
@@ -302,8 +376,10 @@ int antenna_runtime_deploy(const uint8_t *image, size_t size, char *error, size_
         snprintf(error, cap, "%s", invalid);
         return -EINVAL;
     }
+    int rc = check_imports(image, size, error, cap);
+    if (rc) return rc;
     esp_elf_t candidate = {0};
-    int rc = esp_elf_init(&candidate);
+    rc = esp_elf_init(&candidate);
     if (!rc) rc = esp_elf_relocate(&candidate, image, size);
     if (rc) {
         snprintf(error, cap, "ELF relocation failed (%d); check symbols and memory", rc);
@@ -311,15 +387,9 @@ int antenna_runtime_deploy(const uint8_t *image, size_t size, char *error, size_
         return rc;
     }
     if (manifest) {
-        watch();
-        rc = callbacks.stop ? callbacks.stop() : 0;
-        if (!rc) unload();
-        unwatch();
+        rc = antenna_runtime_stop(error, cap);
         if (rc) {
-            snprintf(error, cap, "Module stop failed (%d); restarting firmware", rc);
             esp_elf_deinit(&candidate);
-            quarantined = true;
-            ESP_ERROR_CHECK(esp_timer_start_once(watchdog, 400000));
             return rc;
         }
     }
@@ -330,18 +400,25 @@ int antenna_runtime_deploy(const uint8_t *image, size_t size, char *error, size_
     char *argv[] = {name, NULL};
     starting = true;
     entry_status = -EINVAL;
-    watch();
+    watch("init");
     rc = esp_elf_request(&resident, 0, 1, argv);
     resident.entry = original_entry;
     original_entry = NULL;
     starting = false;
     if (!rc) rc = entry_status;
     if (!rc && !manifest) rc = -EINVAL;
+    unwatch();
     if (rc) {
         snprintf(error, cap, "Module initialization or callback registration failed (%d)", rc);
-        unload();
+        if (manifest) {
+            char stop_error[128];
+            if (antenna_runtime_stop(stop_error, sizeof stop_error)) snprintf(error, cap, "%s", stop_error);
+        } else {
+            /* Native tasks or DMA may already reference unregistered module code. */
+            if (hooks.phase) hooks.phase("init");
+            quarantine();
+        }
     }
-    unwatch();
     return rc;
 }
 
@@ -355,7 +432,7 @@ int antenna_runtime_invoke(const char *operation, const char *args, const antenn
 {
     if (!result) return -EINVAL;
     *result = (antenna_reply_t){0};
-    if (quarantined || !find_named("operations", operation) || (!inputs && count)) {
+    if (quarantined || completed || !find_named("operations", operation) || (!inputs && count)) {
         snprintf(result->error, sizeof result->error, "Operation unavailable");
         return -EINVAL;
     }
@@ -368,7 +445,7 @@ int antenna_runtime_invoke(const char *operation, const char *args, const antenn
     }
     reply = result;
     argument_text = args;
-    watch();
+    watch("invoke");
     int rc = callbacks.invoke(operation, inputs, count);
     unwatch();
     reply = NULL;
@@ -394,8 +471,8 @@ void antenna_runtime_reply_free(antenna_reply_t *result)
 
 void antenna_runtime_tick(void)
 {
-    if (callbacks.tick && !quarantined) {
-        watch();
+    if (callbacks.tick && !quarantined && !completed) {
+        watch("tick");
         callbacks.tick(antenna_uptime_ms());
         unwatch();
     }
@@ -403,8 +480,9 @@ void antenna_runtime_tick(void)
 
 int antenna_runtime_channel(const char *name, int action, const uint8_t *data, size_t len)
 {
-    if (quarantined || !find_named("channels", name) || !callbacks.channel) return -EINVAL;
-    watch();
+    if (quarantined || (completed && action != ANTENNA_CHANNEL_CLOSE) ||
+        !find_named("channels", name) || !callbacks.channel) return -EINVAL;
+    watch("channel");
     int rc = callbacks.channel(name, action, data, len);
     unwatch();
     return rc;
