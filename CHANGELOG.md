@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- ESP32-S3 firmware builds default to the public Relay at `mcp.tongji.sh`, negotiate TLS 1.3 and validate its certificate with the ESP-IDF root bundle. Select `-RelayProfile lan` to build with a local Relay URL and CA.
+
+### Added
+
+- A production acceptance workflow for Codex to discover a connected board over MCP, build and deploy a custom RGB operation, verify its device readback, and exercise bulk data and a duplex channel.
+
 ## 0.1.1 - 2026-12-06
 
 Deploy the Relay with Docker Compose behind Nginx on AMD64 or ARM64. The published image includes the module SDK.

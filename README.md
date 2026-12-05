@@ -2,6 +2,22 @@
 
 Antenna lets an MCP client deploy a native application to an ESP32-S3, interact with it while it runs, and receive physical events by webhook. The board initiates one authenticated WSS connection to a Go Relay. A downloaded module describes its own operations and continuous channels.
 
+## Connect a board to the production Relay
+
+The default firmware profile connects to `wss://mcp.tongji.sh/v1/device/ws`. Use an ESP32-S3-DevKitC-1 v1.1 N16R8 and an activated ESP-IDF v6.1.1 PowerShell environment. The station needs Internet access over 2.4 GHz Wi-Fi, DNS and a reachable time server.
+
+1. Store the production Relay's existing `ANTENNA_DEVICE_ID` and `ANTENNA_DEVICE_TOKEN` in the private file `.local/production/relay.env`. Provide the corresponding `ANTENNA_AGENT_TOKEN` for MCP client acceptance. These values come from the running deployment.
+2. Provide the exact hotspot `ssid` and `password` as JSON strings in `.local/run/provision.json`. Optional `ntp_server` selects a reachable time server. The production build uses the ESP-IDF public root certificate bundle.
+3. From the repository root, run the agent preflight and check the configured device ID against the intended USB board. Build the production image, then flash it to that board.
+
+   ```powershell
+   python scripts/test_agent.py --env-file .local/production/relay.env --preflight
+   ./scripts/firmware-build.ps1
+   ./scripts/firmware-build.ps1 -FlashPort COM6
+   ```
+
+Connect the MCP client at `https://mcp.tongji.sh/mcp` and call `inspect_device`. Match the online board's boot ID to the USB serial log. For the full Codex run, see the [production acceptance plan](docs/plans/0003-production-board-acceptance.md).
+
 ## Deploy the Relay on Linux
 
 Run the published Relay image with Docker Compose behind a host Nginx. The image supports AMD64 and ARM64 and includes the SDK used by MCP clients. The [deployment guide](docs/cloud-deployment.md) covers Arch Linux setup, production TLS, a temporary development proxy, and data migration.
@@ -24,11 +40,11 @@ Use an ESP32-S3-DevKitC-1 v1.1 N16R8, ESP-IDF v6.1.1, Go 1.25 or newer and a C c
    python scripts/run_local.py webhook
    ```
 
-4. Build and flash the base firmware. This replaces the application on the selected board. The build uses `build/firmware/sdkconfig` and the checked-in N16R8 defaults. The station reads the private provisioning data during compilation. At boot it obtains network time before opening WSS. On an isolated LAN, set `ntp_server` in the private provisioning file to a reachable NTP server.
+4. Select the LAN profile to use the local Relay URL, device credential and CA from the private provisioning file. The build uses `build/firmware-lan/sdkconfig` and the checked-in N16R8 defaults. Flashing replaces the application on the selected board. At boot it obtains network time before opening WSS. On an isolated LAN, set `ntp_server` in the private provisioning file to a reachable NTP server.
 
    ```powershell
-   ./scripts/firmware-build.ps1
-   ./scripts/firmware-build.ps1 -FlashPort COM6
+   ./scripts/firmware-build.ps1 -RelayProfile lan
+   ./scripts/firmware-build.ps1 -RelayProfile lan -FlashPort COM6
    ```
 
 5. Inspect the board using MCP and run the hardware acceptance suite. The suite downloads the SDK through its scoped attachment, builds both modules, writes them to the board, and leaves the final module running. Press and release BOOT on the running board to deliver a physical event.

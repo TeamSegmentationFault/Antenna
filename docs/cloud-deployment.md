@@ -138,7 +138,7 @@ nginx -p "$nginx_dir/" -c nginx.conf -e stderr -t &&
 curl --cacert "$run_dir/ca.pem" -sS -o /dev/null -w '%{http_code}\n' https://localhost:8443/mcp
 ```
 
-Expect `401` from the check. MCP clients use the configured LAN origin and trust `.local/run/ca.pem`. Use the generated `.local/run/provision.json` when building the board firmware. These commands stop the demo and retain its data.
+Expect `401` from the check. MCP clients use the configured LAN origin and trust `.local/run/ca.pem`. Build the board with `-RelayProfile lan` and the generated `.local/run/provision.json`. These commands stop the demo and retain its data.
 
 ```sh
 nginx -p "$nginx_dir/" -c nginx.conf -e stderr -s quit
@@ -149,9 +149,23 @@ The Windows launcher continues to use `ANTENNA_TLS_MODE=direct` by default. It r
 
 ## Connect the device and MCP client
 
-On the board build host, provide a private provisioning file with `ssid`, `password`, `device_id`, `device_token`, `relay_url` and `ca_file`. Use `wss://relay.example.org/v1/device/ws` and a PEM trust anchor for the Nginx certificate chain. The firmware checks the name, validity dates and chain. The board needs DNS, time synchronization and outbound access to the relay. On the existing Windows build host run `./scripts/firmware-build.ps1 -ProvisionFile <path> -FlashPort COM6` with the actual provisioning path and serial port.
+| Firmware profile | WSS endpoint and trust | Build inputs on the Windows host |
+| --- | --- | --- |
+| `production` (default) | `wss://mcp.tongji.sh/v1/device/ws`, ESP-IDF public root bundle | Wi-Fi settings from `.local/run/provision.json`. Existing production device ID and device bearer token from `.local/production/relay.env`. |
+| `lan` | Configured `relay_url` and PEM trust anchor from `ca_file` | One provisioning JSON with `ssid`, `password`, `device_id`, `device_token`, `relay_url` and `ca_file`. This profile also supports a separately hosted Relay with its own domain and CA. |
 
-Set the MCP client's Streamable HTTP endpoint to `https://relay.example.org/mcp` with `Authorization: Bearer <agent-token>`. Verify `tools/list`, then call `get_skill` with `skill_id` set to `platform/antenna-s3-build@1`. Download its returned HTTPS URL using the attachment's `download_token` and verify the advertised SHA-256. With a connected board, use `inspect_device`, upload an input and open the module's WSS channel.
+Both profiles verify the TLS chain, hostname and validity dates after SNTP synchronization. The production listener requires TLS 1.3. Enable `CONFIG_MBEDTLS_SSL_PROTO_TLS1_3` in an existing build directory or use a fresh directory to apply the checked-in defaults. The board needs reachable DNS and outbound WSS. In the production environment file, supply `ANTENNA_DEVICE_ID`, `ANTENNA_DEVICE_TOKEN` and, for the agent client, `ANTENNA_AGENT_TOKEN`. An explicit production `ANTENNA_BASE_URL` must match `https://mcp.tongji.sh`. Provision the board with the device credential and supply the agent credential to Codex through its environment. Keep the provisioning files and firmware binaries containing device credentials private.
+
+In an activated ESP-IDF v6.1.1 PowerShell environment, build from the repository root. `-ProvisionFile` and `-RelayEnv` override the default input paths. Add `-FlashPort COM6` after confirming the connected board and its production device ID. The wrapper uses a separate build directory per profile.
+
+```powershell
+./scripts/firmware-build.ps1 -RelayProfile production
+./scripts/firmware-build.ps1 -RelayProfile lan -ProvisionFile .local/run/provision.json
+```
+
+Set the MCP client's Streamable HTTP endpoint to the Relay's HTTPS origin followed by `/mcp`. Send the agent token in the Authorization bearer header. A connection check can discover the nine tools and call `inspect_device` and the board's peripheral skills. `online: false` means the Relay has a cached hello. `DEVICE_NOT_FOUND` for the configured ID means the Relay has no accepted snapshot. Fetching the platform skill creates a scoped SDK download ticket. Use its `download_token` to fetch the archive and verify its advertised SHA-256.
+
+Follow the [production board acceptance plan](plans/0003-production-board-acceptance.md) for the authorized live run on `mcp.tongji.sh`. Run `scripts/test-compose.sh` in a separate Compose project with its disposable volume. The smoke test attaches a simulated board under a test identity and recreates the container.
 
 ## Optional webhook delivery
 
