@@ -10,6 +10,8 @@
 #include "module_diagnostics.h"
 #include "module_store.h"
 #include "cJSON.h"
+#include "esp_attr.h"
+#include "esp_crc.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -40,6 +42,18 @@ static uint8_t *trial_data;
 static int64_t trial_started;
 static int running_slot = -1;
 static char persistence_error[96], activation_job[ID_CAP];
+typedef struct {
+    uint32_t magic;
+    char job[ID_CAP], request[ID_CAP], from_boot[37];
+    uint32_t checksum;
+} reboot_receipt_t;
+static RTC_NOINIT_ATTR reboot_receipt_t pending_reboot;
+static reboot_receipt_t resumed_reboot;
+
+static uint32_t reboot_checksum(const reboot_receipt_t *r)
+{
+    return esp_crc32_le(0,(const uint8_t *)r,offsetof(reboot_receipt_t,checksum));
+}
 
 typedef struct {
     bool ready, elf;
@@ -210,7 +224,14 @@ static void add_store_state(cJSON *m)
     if (*persistence_error) cJSON_AddStringToObject(p,"error",persistence_error);
     cJSON_AddItemToObject(m,"last_crash",module_diag_crash());
     const module_catalog_t *catalog=module_catalog();
-    if (*catalog->stopped_request) {
+    if (resumed_reboot.magic) {
+        cJSON *last=cJSON_AddObjectToObject(m,"last_control");
+        cJSON_AddStringToObject(last,"operation","device.reboot");
+        cJSON_AddStringToObject(last,"job_id",resumed_reboot.job);
+        cJSON_AddStringToObject(last,"request_id",resumed_reboot.request);
+        cJSON_AddStringToObject(last,"from_boot_id",resumed_reboot.from_boot);
+        cJSON_AddBoolToObject(last,"ok",true);
+    } else if (*catalog->stopped_request) {
         cJSON *last=cJSON_AddObjectToObject(m,"last_control");
         cJSON_AddStringToObject(last,"operation","module.stop");
         cJSON_AddStringToObject(last,"job_id",catalog->stopped_job);
@@ -257,6 +278,8 @@ static void hello(void)
     cJSON_AddNumberToObject(limits, "max_chunk_bytes", CHUNK_SIZE);
     cJSON_AddNumberToObject(limits, "max_inputs", MAX_INPUTS);
     cJSON *metrics = add_metrics(m);
+    cJSON_AddNumberToObject(metrics,"wifi_init_uptime_ms",station_start_uptime_ms());
+    cJSON_AddNumberToObject(metrics,"first_wss_connect_uptime_ms",relay_first_connect_uptime_ms());
     uint32_t flash_bytes = 0;
     if (esp_flash_get_physical_size(NULL,&flash_bytes) == ESP_OK)
         cJSON_AddNumberToObject(metrics,"flash_bytes",flash_bytes);
@@ -700,6 +723,9 @@ void device_protocol_init(void)
 {
     uint8_t uuid[16];
     make_uuid(uuid,boot_id);
+    if (esp_reset_reason()==ESP_RST_SW && pending_reboot.magic==0x41524232 &&
+        pending_reboot.checksum==reboot_checksum(&pending_reboot)) resumed_reboot=pending_reboot;
+    pending_reboot.magic=0;
     ESP_LOGI(TAG, "Device %s boot_id=%s", ANTENNA_DEVICE_ID, boot_id);
     const antenna_runtime_hooks_t hooks = {.event=record_event,.channel_send=queue_frame,
         .phase=module_diag_phase,.guard_fault=module_diag_guard,.log=module_diag_log,.quiesce=quiesce};
@@ -779,6 +805,7 @@ static void control(const cJSON *m,const char *type)
                 set_live(NULL,-1,NULL);
                 *persistence_error=0;
                 if (module_store_stopped(job,request)!=ESP_OK) code="PERSIST_FAILED";
+                else resumed_reboot.magic=0;
             }
         }
     } else {
@@ -793,7 +820,18 @@ static void control(const cJSON *m,const char *type)
     if (code) add_error(r,code,*error ? error : code);
     add_store_state(r);
     send_message(r);
-    if (reboot) esp_restart();
+    if (reboot) {
+        /* A successful WebSocket write does not mean the peer received the
+         * bytes before the Wi-Fi radio reset. Echo the accepted request on
+         * the next authenticated hello, without an NVS write for a reboot. */
+        reboot_receipt_t receipt={.magic=0x41524232};
+        strlcpy(receipt.job,job,sizeof(receipt.job));
+        strlcpy(receipt.request,request,sizeof(receipt.request));
+        strlcpy(receipt.from_boot,boot_id,sizeof(receipt.from_boot));
+        receipt.checksum=reboot_checksum(&receipt);
+        pending_reboot=receipt;
+        esp_restart();
+    }
 }
 
 void device_protocol_receive(bool binary, const uint8_t *data, size_t len)

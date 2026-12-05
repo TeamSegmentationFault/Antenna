@@ -35,6 +35,7 @@ jobs:
         run: |
           go -C relay vet ./...
           go -C relay test -race ./...
+          /usr/bin/python3 main/test/store_power_cut.py
           /usr/bin/python3 -m unittest discover -s scripts -p test_local_setup.py
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the native image

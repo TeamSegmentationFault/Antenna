@@ -4,9 +4,11 @@
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "private_provision.h"
 #if ANTENNA_PUBLIC_CA_BUNDLE
@@ -29,8 +31,11 @@ static esp_websocket_client_handle_t client;
 static QueueHandle_t inbox;
 static atomic_uint generation;
 static atomic_bool connected, reset_needed;
+static atomic_uint first_connect_ms;
 static unsigned worker_generation;
 static bool worker_online;
+
+uint32_t relay_first_connect_uptime_ms(void) { return atomic_load(&first_connect_ms); }
 
 /* Only the WSS event task touches this RFC 6455 message assembler. */
 static packet_t partial;
@@ -87,6 +92,9 @@ static void ws_event(void *unused, esp_event_base_t base, int32_t event, void *p
     if (event == WEBSOCKET_EVENT_CONNECTED || event == WEBSOCKET_EVENT_DISCONNECTED ||
         event == WEBSOCKET_EVENT_CLOSED) {
         clear_partial();
+        if (event == WEBSOCKET_EVENT_CONNECTED && !atomic_load(&first_connect_ms)) {
+            atomic_store(&first_connect_ms,(unsigned)(esp_timer_get_time()/1000));
+        }
         atomic_store(&connected, event == WEBSOCKET_EVENT_CONNECTED);
         atomic_fetch_add(&generation, 1);
         ESP_LOGI("wss", "%s", event == WEBSOCKET_EVENT_CONNECTED ? "Connected" : "Disconnected");
@@ -105,9 +113,10 @@ bool relay_send(bool binary, const void *data, size_t len)
     return written == (int)len;
 }
 
-static void worker(void *unused)
+static void worker(void *ready)
 {
     device_protocol_init();
+    xSemaphoreGive((SemaphoreHandle_t)ready);
     for (;;) {
         if (atomic_exchange(&reset_needed, false)) {
             esp_websocket_client_stop(client);
@@ -134,10 +143,13 @@ static void worker(void *unused)
 
 void relay_worker_start(void)
 {
+    static StaticSemaphore_t startup;
+    SemaphoreHandle_t ready=xSemaphoreCreateBinaryStatic(&startup);
     inbox = xQueueCreate(32, sizeof(packet_t));
-    assert(inbox);
-    BaseType_t started = xTaskCreatePinnedToCore(worker, "antenna-app", 16384, NULL, 5, NULL, 1);
+    assert(inbox && ready);
+    BaseType_t started = xTaskCreatePinnedToCore(worker, "antenna-app", 16384, ready, 5, NULL, 1);
     assert(started == pdPASS);
+    xSemaphoreTake(ready,portMAX_DELAY);
 }
 
 void relay_transport_start(void)

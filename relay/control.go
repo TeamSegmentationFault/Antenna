@@ -86,6 +86,18 @@ func reconcileControls(tx *sql.Tx, device string, hello Object) error {
 	if ack["operation"] == "module.stop" && ack["ok"] == true {
 		_, err = tx.Exec("UPDATE jobs SET state='succeeded',stage='completed',result=?,error=NULL WHERE device=? AND kind='stop_module' AND id=? AND request=? AND state='unknown'", result, device, asString(ack["job_id"]), asString(ack["request_id"]))
 	}
+	if ack["operation"] == "device.reboot" && ack["ok"] == true {
+		from := asString(ack["from_boot_id"])
+		if from != "" && from != asString(boot) {
+			// esp_restart can close WSS before module.result reaches the reader.
+			// The board carries the accepted request through the reset and returns
+			// it in the next hello. A general change of boot ID alone is ambiguous.
+			proof := objectJSON(Object{"boot_id": boot, "from_boot_id": from, "active_deployment": hello["active_deployment"], "previous_deployment": hello["previous_deployment"], "confirmation": "device_receipt"})
+			_, err = tx.Exec(`UPDATE jobs SET state='succeeded',stage='completed',result=?,error=NULL
+				WHERE device=? AND kind='reboot_device' AND id=? AND request=?
+				AND json_extract(args,'$.expected_boot_id')=? AND state IN ('running','unknown')`, proof, device, asString(ack["job_id"]), asString(ack["request_id"]), from)
+		}
+	}
 	if err != nil {
 		return err
 	}

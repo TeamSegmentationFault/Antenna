@@ -1,4 +1,5 @@
 #include <string.h>
+#include <stdatomic.h>
 #include <time.h>
 #include "esp_event.h"
 #include "esp_flash.h"
@@ -22,6 +23,8 @@
 static EventGroupHandle_t network;
 static esp_timer_handle_t retry_timer;
 static unsigned retry_seconds = 1;
+static atomic_uint wifi_start_ms;
+uint32_t station_start_uptime_ms(void) { return atomic_load(&wifi_start_ms); }
 static const char *TAG = "station";
 
 static void connect_station(void *arg)
@@ -72,6 +75,7 @@ void app_main(void)
     assert(network);
     esp_timer_create_args_t timer = {.callback = connect_station, .name = "wifi_retry"};
     ESP_ERROR_CHECK(esp_timer_create(&timer, &retry_timer));
+    atomic_store(&wifi_start_ms,(unsigned)(esp_timer_get_time()/1000));
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, station_event, NULL));

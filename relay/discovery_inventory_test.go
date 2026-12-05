@@ -76,6 +76,14 @@ func testPeripheral(id string) Object {
 }
 func (h *deviceHarness) connectV2(boot string, rev int, ids []string, active, previous any, persistence ...Object) {
 	h.t.Helper()
+	var fields Object
+	if len(persistence) > 0 {
+		fields = Object{"persistence": persistence[0]}
+	}
+	h.connectV2Hello(boot, rev, ids, active, previous, fields)
+}
+func (h *deviceHarness) connectV2Hello(boot string, rev int, ids []string, active, previous any, fields Object) {
+	h.t.Helper()
 	ws, _, err := h.dial.DialContext(h.ctx, "wss"+strings.TrimPrefix(h.origin, "https")+"/v1/device/ws", http.Header{"Authorization": {"Bearer test-device"}})
 	if err != nil {
 		h.t.Fatal(err)
@@ -86,11 +94,43 @@ func (h *deviceHarness) connectV2(boot string, rev int, ids []string, active, pr
 		peripherals = append(peripherals, testPeripheral(id))
 	}
 	hello := Object{"type": "hello", "device_id": "board-demo", "boot_id": boot, "target": "esp32s3", "build_profile": "antenna-s3-build@2", "host_abi": "antenna-host@2", "board_profile": "devkit", "skill_ids": Object{"platform": "platform/fixture@2"}, "inventory_revision": rev, "features": []string{"inventory.apply", "module.stop", "module.rollback", "device.reboot"}, "identity_source": "demo_config", "peripherals": peripherals, "active_deployment": active, "previous_deployment": previous, "limits": Object{"max_blob_bytes": 1048576, "max_chunk_bytes": 1024}}
-	if len(persistence) > 0 {
-		hello["persistence"] = persistence[0]
+	for k, v := range fields {
+		hello[k] = v
 	}
 	h.send(hello)
 	h.read("welcome")
+}
+
+func TestRebootReceiptAfterLostAcknowledgement(t *testing.T) {
+	h := newDeviceHarness(t, "")
+	ids := []string{"boot_button", "rgb_led"}
+	h.connectV2("before", 1, ids, nil, nil)
+	req := Object{"device_id": "board-demo", "request_id": "restart-once", "expected_active": nil, "expected_boot_id": "before"}
+	job := h.tool("reboot_device", req)["job_id"]
+	wire := h.read("device.reboot")
+	if wire["job_id"] != job {
+		t.Fatal(wire)
+	}
+	h.board.Close() // The reset happened before module.result was delivered.
+	h.waitJob(job, "unknown")
+	receipt := Object{"operation": "device.reboot", "ok": true, "job_id": job, "request_id": "restart-once", "from_boot_id": "before"}
+	fields := Object{"last_control": receipt}
+	h.connectV2Hello("before", 1, ids, nil, nil, fields)
+	h.waitJob(job, "unknown") // An accepted request without a new boot is insufficient.
+	h.board.Close()
+	receipt["request_id"] = "another-request"
+	h.connectV2Hello("after", 1, ids, nil, nil, fields)
+	h.waitJob(job, "unknown")
+	h.board.Close()
+	receipt["request_id"] = "restart-once"
+	h.connectV2Hello("after", 1, ids, nil, nil, fields)
+	result := asObject(h.waitJob(job, "succeeded")["result"])
+	if result["from_boot_id"] != "before" || result["boot_id"] != "after" || result["confirmation"] != "device_receipt" {
+		t.Fatal(result)
+	}
+	if retry := h.tool("reboot_device", req); retry["job_id"] != job {
+		t.Fatalf("reboot retry created another job: %v", retry)
+	}
 }
 
 func (h *deviceHarness) demoPost(vals url.Values, origin string) int {
