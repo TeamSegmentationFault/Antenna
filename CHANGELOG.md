@@ -4,6 +4,8 @@
 
 ### Added
 
+- An AMD64 and ARM64 Relay image with bundled skills and SDK, published to GHCR by GitHub Actions on version tags.
+- Docker Compose deployment with a persistent data volume and an explicit proxy listener for host Nginx. The Arch Linux guide includes production and temporary development configurations.
 - A Go Relay with nine Streamable HTTP MCP tools for device discovery, build skills, module deployment, runtime calls, binary objects and duplex channels.
 - ESP32-S3-DevKitC-1 v1.1 N16R8 firmware with Wi-Fi station mode, authenticated WSS, GPIO inventory and hot replacement of resident Xtensa ELF modules.
 - Persistent jobs, device reconnection and reconciliation, scoped transfer tickets, and authenticated webhook delivery with retries and event deduplication.

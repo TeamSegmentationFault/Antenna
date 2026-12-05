@@ -2,7 +2,11 @@
 
 Antenna lets an MCP client deploy a native application to an ESP32-S3, interact with it while it runs, and receive physical events by webhook. The board initiates one authenticated WSS connection to a Go Relay. A downloaded module describes its own operations and continuous channels.
 
-## Run the LAN demo
+## Deploy the Relay on Linux
+
+Run the published Relay image with Docker Compose behind a host Nginx. The image supports AMD64 and ARM64 and includes the SDK used by MCP clients. The [deployment guide](docs/cloud-deployment.md) covers Arch Linux setup, production TLS, a temporary development proxy, and data migration.
+
+## Run the Windows LAN demo
 
 Use an ESP32-S3-DevKitC-1 v1.1 N16R8, ESP-IDF v6.1.1, Go 1.25 or newer and a C compiler for SQLite. Activate the ESP-IDF PowerShell environment. The local setup script uses Python's `cryptography` package. The board test also uses `requests` and `websockets` with its synchronous client API.
 
@@ -46,14 +50,18 @@ The base firmware keeps operating when the Relay disconnects. A cold boot clears
 
 ## Development and deployment
 
-- [Cloud deployment and webhook integration](docs/cloud-deployment.md)
 - [Device wire protocol](docs/specs/device-protocol-v1.md)
 - [Architecture decision](docs/adrs/0001-relay-and-module-lifecycle.md)
+- [Relay container and TLS termination](docs/adrs/0002-compose-relay.md)
 - [Implementation and acceptance plan](docs/plans/0001-antenna-v01.md)
 - [Module authoring guide](sdk/README.md)
 - [Changelog](CHANGELOG.md)
 
 Run `go test -race ./...` and `go vet ./...` in `relay/`. The tests exercise an actual HTTPS MCP client and WSS peer, SQLite persistence, event retry, transfer integrity, and scoped credentials. The board test records physical measurements in `.local/run/board-results.json`.
+
+To exercise the distributed image locally, build it with `docker build -t antenna-relay:dev .` and run `ANTENNA_IMAGE=antenna-relay:dev bash scripts/test-compose.sh` from the repository root with Docker Compose, Go, OpenSSL, Python and Nginx installed. The test creates a temporary proxy and data volume.
+
+For a release, move the Unreleased entries to a dated `## X.Y.Z - YYYY-MM-DD` changelog section with a one-paragraph summary. Update the default version in the Relay, Dockerfile, Compose file and deployment guide, then push the corresponding `vX.Y.Z` tag. GitHub Actions verifies each native image, publishes the multi-platform image to GHCR and creates the release with the summary and deployment link.
 
 ## License
 
