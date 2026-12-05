@@ -47,8 +47,9 @@ func (e *DeviceError) Error() string { return e.Code + ": " + e.Message }
 func problem(code, msg string) error { return &DeviceError{Code: code, Message: msg} }
 
 type Config struct {
-	Listen, BaseURL, TLSCert, TLSKey, AgentToken, DeviceToken, DeviceID string
-	WebhookURL, WebhookToken, DataDir, SkillsDir                        string
+	Listen, BaseURL, TLSMode, TLSCert, TLSKey    string
+	AgentToken, DeviceToken, DeviceID            string
+	WebhookURL, WebhookToken, DataDir, SkillsDir string
 }
 
 func config() (Config, error) {
@@ -61,6 +62,7 @@ func config() (Config, error) {
 	c := Config{
 		Listen:       env("LISTEN", ":8443"),
 		BaseURL:      strings.TrimSuffix(env("BASE_URL", ""), "/"),
+		TLSMode:      env("TLS_MODE", "direct"),
 		TLSCert:      env("TLS_CERT", ""),
 		TLSKey:       env("TLS_KEY", ""),
 		AgentToken:   env("AGENT_TOKEN", ""),
@@ -75,8 +77,20 @@ func config() (Config, error) {
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return c, errors.New("ANTENNA_BASE_URL must be an HTTPS origin")
 	}
-	if c.TLSCert == "" || c.TLSKey == "" || c.AgentToken == "" || c.DeviceToken == "" || c.DeviceToken == c.AgentToken {
-		return c, errors.New("configure TLS certificate, key and distinct agent and device tokens")
+	switch c.TLSMode {
+	case "direct":
+		if c.TLSCert == "" || c.TLSKey == "" {
+			return c, errors.New("direct TLS requires ANTENNA_TLS_CERT and ANTENNA_TLS_KEY")
+		}
+	case "proxy":
+		if c.TLSCert != "" || c.TLSKey != "" {
+			return c, errors.New("proxy mode requires ANTENNA_TLS_CERT and ANTENNA_TLS_KEY to be unset")
+		}
+	default:
+		return c, errors.New("ANTENNA_TLS_MODE must be direct or proxy")
+	}
+	if c.AgentToken == "" || c.DeviceToken == "" || c.DeviceToken == c.AgentToken {
+		return c, errors.New("configure distinct agent and device tokens")
 	}
 	if c.WebhookURL != "" {
 		if c.WebhookToken == "" {
@@ -262,8 +276,12 @@ func run() error {
 		_ = server.Shutdown(t)
 		s.deviceSessions.Wait()
 	})
-	log.Printf("Antenna Relay listening on %s", c.Listen)
-	err = server.ListenAndServeTLS(c.TLSCert, c.TLSKey)
+	log.Printf("Antenna Relay listening on %s (TLS mode %s)", c.Listen, c.TLSMode)
+	if c.TLSMode == "proxy" {
+		err = server.ListenAndServe()
+	} else {
+		err = server.ListenAndServeTLS(c.TLSCert, c.TLSKey)
+	}
 	cancel()
 	workers.Wait()
 	if errors.Is(err, http.ErrServerClosed) {

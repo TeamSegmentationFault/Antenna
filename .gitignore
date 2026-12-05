@@ -24,6 +24,9 @@ build/
 *.out
 *.exe
 /.local/
+.env
+.env.*
+!.env.example
 skills/**/antenna-sdk.zip
 
 # ESP-IDF specific build outputs

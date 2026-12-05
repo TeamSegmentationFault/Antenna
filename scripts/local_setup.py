@@ -9,11 +9,6 @@ from pathlib import Path
 import secrets
 import zipfile
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / ".local/run"
 SKILL = ROOT / "skills/platform/antenna-s3-build@1"
@@ -38,6 +33,8 @@ def package_sdk():
 
 
 def write_key(path, key):
+    from cryptography.hazmat.primitives import serialization
+
     path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
                                        serialization.PrivateFormat.PKCS8,
                                        serialization.NoEncryption()))
@@ -45,6 +42,11 @@ def write_key(path, key):
 
 
 def issue_certificates(ip):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
     now = dt.datetime.now(dt.timezone.utc)
     path = RUN / "ca.pem"
     key_path = RUN / "ca-key.pem"

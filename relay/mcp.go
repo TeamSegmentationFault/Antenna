@@ -10,6 +10,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+var version = "0.1.1"
+
 type toolSpec struct {
 	name, description string
 	required          []string
@@ -63,7 +65,7 @@ func toolResponse(o Object, isError bool) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: isError, StructuredContent: o, Content: []mcp.Content{&mcp.TextContent{Text: objectJSON(o)}}}
 }
 func (s *Service) mcpHTTP() http.Handler {
-	server := mcp.NewServer(&mcp.Implementation{Name: "Antenna Relay", Version: "0.1.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "Antenna Relay", Version: version}, nil)
 	for _, spec := range toolCatalog() {
 		schema := Object{"type": "object", "properties": spec.fields, "additionalProperties": false}
 		if len(spec.required) > 0 {
