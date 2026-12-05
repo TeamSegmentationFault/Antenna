@@ -1,0 +1,95 @@
+#include <string.h>
+#include <time.h>
+#include <sys/time.h>
+#include "esp_event.h"
+#include "esp_flash.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_sntp.h"
+#include "esp_psram.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "nvs_flash.h"
+#include "private_provision.h"
+#include "relay_transport.h"
+
+static EventGroupHandle_t network;
+static esp_timer_handle_t retry_timer;
+static unsigned retry_seconds = 1;
+static const char *TAG = "station";
+
+static void connect_station(void *arg)
+{
+    esp_err_t err = esp_wifi_connect();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi connect: %s", esp_err_to_name(err));
+        esp_timer_start_once(retry_timer, 2000000);
+    }
+}
+
+static void station_event(void *arg, esp_event_base_t event, int32_t id, void *payload)
+{
+    if (event == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        connect_station(NULL);
+    } else if (event == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *info = payload;
+        ESP_LOGW(TAG, "Wi-Fi disconnected (reason %u), retrying in %u s", info->reason, retry_seconds);
+        xEventGroupClearBits(network, 1);
+        esp_timer_stop(retry_timer);
+        esp_timer_start_once(retry_timer, retry_seconds * 1000000ULL);
+        if (retry_seconds < 16) retry_seconds *= 2;
+    } else if (event == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *info = payload;
+        ESP_LOGI(TAG, "Station IP " IPSTR, IP2STR(&info->ip_info.ip));
+        retry_seconds = 1;
+        xEventGroupSetBits(network, 1);
+    }
+}
+
+void app_main(void)
+{
+    uint32_t flash_size = 0;
+    ESP_ERROR_CHECK(esp_flash_get_physical_size(NULL, &flash_size));
+    ESP_LOGI(TAG, "CPU %d MHz, flash %" PRIu32 ", PSRAM %u, free internal %u",
+             CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, flash_size, (unsigned)esp_psram_get_size(),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!*ANTENNA_SSID || !*ANTENNA_CA_PEM) {
+        ESP_LOGW(TAG, "Device is unprovisioned; build with a local provisioning file");
+        return;
+    }
+    /* A fresh board has no RTC time. Use the trusted provisioning/build date
+     * as a floor while SNTP independently obtains current network time. */
+    if (time(NULL) < ANTENNA_BUILD_TIME) {
+        struct timeval floor = {.tv_sec = ANTENNA_BUILD_TIME};
+        settimeofday(&floor, NULL);
+    }
+    ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    assert(esp_netif_create_default_wifi_sta());
+    network = xEventGroupCreate();
+    assert(network);
+    esp_timer_create_args_t timer = {.callback = connect_station, .name = "wifi_retry"};
+    ESP_ERROR_CHECK(esp_timer_create(&timer, &retry_timer));
+    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&init));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, station_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, station_event, NULL));
+    wifi_config_t cfg = {0};
+    memcpy(cfg.sta.ssid, ANTENNA_SSID, sizeof(ANTENNA_SSID) - 1);
+    memcpy(cfg.sta.password, ANTENNA_PASSWORD, sizeof(ANTENNA_PASSWORD) - 1);
+    cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    cfg.sta.pmf_cfg.capable = true;
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    xEventGroupWaitBits(network, 1, pdFALSE, pdTRUE, portMAX_DELAY);
+    esp_sntp_config_t time_config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    ESP_ERROR_CHECK(esp_netif_sntp_init(&time_config));
+    relay_transport_start();
+}
