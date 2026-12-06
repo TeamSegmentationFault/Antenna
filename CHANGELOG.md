@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-06
+
 Agents can drive an SG90 servo and read a passive XY joystick using the v3 native SDK. The DevKit's RGB LED shows the application lifecycle, and the Relay continues to serve older boards and their original SDKs.
 
 ### Added

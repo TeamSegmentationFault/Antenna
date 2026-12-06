@@ -6,16 +6,16 @@ Run one Relay per data volume. On the same host, Nginx accepts public HTTPS and 
 
 Run these steps in the existing Compose project directory, using the same project name and env file as the running service. This keeps the `relay-data` volume, device identity and credentials in use. Before upgrading, record the current image with `docker compose images relay` and [back up the data and configuration](#back-up-migrate-and-upgrade).
 
-- **From v0.2.0**, keep your Compose file and ESP32 firmware. This patch updates the Relay so browsers can submit the peripheral demo form.
+- **From v0.2.0 or v0.2.1**, keep your Compose file and volume. Upgrade the Relay first. Existing boards can reconnect and download their original SDK. Flash the v0.3.0 firmware to enable the new controls and status LED.
 - **From v0.1.2**, download the new Compose file alongside your existing file.
 
   ```sh
-  curl -fL https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.2.1/compose.yaml -o compose.v0.2.1.yaml
+  curl -fL https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.3.0/compose.yaml -o compose.v0.3.0.yaml
   ```
 
-  For the stock file, run `cp compose.v0.2.1.yaml compose.yaml`. For a customized file, merge the image reference and `ANTENNA_DEMO_PASSWORD` environment mapping. To enable the demo page, save an independent password from `openssl rand -hex 32` as `ANTENNA_DEMO_PASSWORD` in your existing `.env`. An empty value disables the page.
+  For the stock file, run `cp compose.v0.3.0.yaml compose.yaml`. For a customized file, merge the image reference and `ANTENNA_DEMO_PASSWORD` environment mapping. To enable the demo page, save an independent password from `openssl rand -hex 32` as `ANTENNA_DEMO_PASSWORD` in your existing `.env`. An empty value disables the page.
 
-Set `ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.2.1` in the existing `.env`. This pin overrides the Compose file default. Keep the existing origin, device ID, tokens and local settings.
+Set `ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.3.0` in the existing `.env`. This pin overrides the Compose file default. Keep the existing origin, device ID, tokens and local settings.
 
 ```sh
 docker compose config --quiet
@@ -25,7 +25,9 @@ docker compose up -d relay
 docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$(docker compose ps -q relay)"
 ```
 
-The resolved image should be `ghcr.io/teamsegmentationfault/antenna:v0.2.1`. The running container's version label should be `0.2.1`. Connect an MCP client to the public HTTPS origin with the existing agent credential. Check that `initialize` returns `serverInfo.version` equal to `0.2.1` and that `list_devices` and `list_skills` succeed. If the demo is enabled, open `/_demo/peripherals` at the same origin and sign in as `demo`. For a v0.1.2 migration, upgrade the ESP32 firmware after the Relay passes these checks.
+The resolved image should be `ghcr.io/teamsegmentationfault/antenna:v0.3.0`. The running container's version label should be `0.3.0`. Connect an MCP client to the public HTTPS origin with the existing agent credential. Check that `initialize` returns `serverInfo.version` equal to `0.3.0` and that `list_devices` and `list_skills` succeed.
+
+Flash the updated board firmware using its existing production device credential and current Wi-Fi settings. Check that `inspect_device` shows the new boot ID and `antenna-s3-build@3`. Sign in as `demo` at `/_demo/peripherals`, stop any running module you intend to replace, select the connected peripherals and save. After the board confirms the revision, its snapshot will include their pins and Skills. [Wiring and hardware acceptance](plans/0006-native-controls-and-status.md)
 
 ## Install a new production Relay on Arch Linux
 
@@ -35,7 +37,7 @@ Point the relay's DNS name at the host, allow inbound TCP 443, and provision its
 sudo pacman -Syu --needed docker docker-compose
 sudo systemctl enable --now docker
 mkdir -p ~/antenna && cd ~/antenna
-curl -fLO https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.2.1/compose.yaml
+curl -fLO https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.3.0/compose.yaml
 ```
 
 For a new installation, create a private `.env` file in this directory. Replace `relay.example.org` with the certificate's name and generate independent credentials once.
@@ -43,7 +45,7 @@ For a new installation, create a private `.env` file in this directory. Replace 
 ```sh
 umask 077
 cat > .env <<EOF
-ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.2.1
+ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.3.0
 ANTENNA_BASE_URL=https://relay.example.org
 ANTENNA_DEVICE_ID=board-demo
 ANTENNA_AGENT_TOKEN=$(openssl rand -hex 32)
