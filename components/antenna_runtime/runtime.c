@@ -246,7 +246,9 @@ static bool within(size_t offset, size_t length, size_t size)
 static const char *validate(const uint8_t *image, size_t size)
 {
     static const unsigned char identity[] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
-    static const char profile[] = "antenna-host@2\0antenna-s3-build@2\0esp32s3";
+    static const char profile2[] = "antenna-host@2\0antenna-s3-build@2\0esp32s3";
+    static const char profile3[] = "antenna-host@2\0antenna-s3-build@3\0esp32s3";
+    _Static_assert(sizeof profile2 == sizeof profile3, "Module profile notes must have equal length");
     elf32_hdr_t h;
     if (!image || size < sizeof h || size > MAX_OBJECT || (uintptr_t)image % 4) return "Invalid ELF buffer";
     memcpy(&h, image, sizeof h);
@@ -269,9 +271,10 @@ static const char *validate(const uint8_t *image, size_t size)
         const char *name = (const char *)image + strings.offset + s.name;
         if (!memchr(name, 0, strings.size - s.name)) return "Unterminated section name";
         if (!strcmp(name, ".antenna")) {
-            if (profile_found || s.type != SHT_PROGBITS || s.size < sizeof profile ||
-                memcmp(image + s.offset, profile, sizeof profile)) return "Incompatible module ABI or build profile";
-            for (size_t j = sizeof profile; j < s.size; j++) {
+            if (profile_found || s.type != SHT_PROGBITS || s.size < sizeof profile2 ||
+                (memcmp(image + s.offset, profile2, sizeof profile2) &&
+                 memcmp(image + s.offset, profile3, sizeof profile3))) return "Incompatible module ABI or build profile";
+            for (size_t j = sizeof profile2; j < s.size; j++) {
                 if (image[s.offset + j]) return "Invalid module profile padding";
             }
             profile_found = true;
@@ -347,9 +350,11 @@ int antenna_runtime_stop(char *error, size_t cap)
     if (hooks.quiesce) hooks.quiesce();
     watch("stop");
     int rc = callbacks.stop ? callbacks.stop() : 0;
-    if (!rc) unload();
-    if (!rc) unwatch();
-    else {
+    if (!rc) {
+        unload();
+        unwatch();
+        if (hooks.module_owns_led) hooks.module_owns_led(false);
+    } else {
         ESP_ERROR_CHECK(esp_timer_stop(watchdog));
         snprintf(error, cap, "Module stop failed (%d); restarting firmware", rc);
         quarantine();
@@ -400,6 +405,8 @@ int antenna_runtime_deploy(const uint8_t *image, size_t size, char *error, size_
     char *argv[] = {name, NULL};
     starting = true;
     entry_status = -EINVAL;
+    /* esp_elf_request runs native constructors before calling app_main. */
+    if (hooks.module_owns_led) hooks.module_owns_led(true);
     watch("init");
     rc = esp_elf_request(&resident, 0, 1, argv);
     resident.entry = original_entry;

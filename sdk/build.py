@@ -1,4 +1,4 @@
-"""Build an Antenna Xtensa ELF module using the ESP-IDF v6.1.1 toolchain."""
+"""Build a profile 3 ESP32-S3 module for host ABI 2 with the ESP-IDF v6.1.1 toolchain."""
 import argparse
 from pathlib import Path
 import json

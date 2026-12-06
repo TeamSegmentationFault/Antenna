@@ -1,6 +1,6 @@
-# Antenna ESP32-S3 module SDK v2
+# Antenna ESP32-S3 module SDK v3
 
-This kit targets `antenna-host@2` and `antenna-s3-build@2` on an ESP32-S3. Inspect the board to check the target and build profile before uploading an ELF. The compiler, the portable native headers and the device's linked exports must agree.
+This kit targets `antenna-host@2` and `antenna-s3-build@3` on an ESP32-S3. Inspect the board for its target, build profile and accepted build profiles before uploading an ELF. Profile 3 includes native LEDC PWM and ADC one-shot drivers. A profile 3 board also accepts profile 2 artifacts built with the same host ABI. An older board can use the frozen SDK associated with its own profile.
 
 ## Build
 
@@ -10,6 +10,8 @@ Install Espressif's Xtensa toolchain and add `xtensa-esp-elf/bin` to PATH. With 
 python build.py examples/button_rgb.c
 python build.py peripherals/st7789.c
 python build.py peripherals/cam12_probe.c
+python build.py peripherals/sg90.c
+python build.py peripherals/joystick.c
 ```
 
 Use `--cc` for a compiler outside PATH. To link sources together and retain debug information use `python build.py --name my_app --debug main.c driver.c`. Upload the stripped `.app.elf` from the output directory and keep its matching `.debug.elf` locally. Check the device-reported compatibility tuple, byte count and SHA-256 with `prepare_upload`. Deploy using the observed active deployment and inventory revision.
@@ -33,6 +35,8 @@ A new module qualifies for Flash after 30 seconds of healthy execution or its ow
 | `invert_color` | `{}` | The plus sample computes 255 minus each RGB channel, applies it and returns the state. |
 
 Both samples emit `button_pressed` with `{"pressed":true}` after a new physical BOOT press has remained stable for at least 40 ms. Release the button before pressing it again.
+
+For a confirmed `servo_sg90`, the `sg90` sample starts with GPIO16 low. Call `set_pulse_us` with `{"pulse_us":1500}` to start 50 Hz PWM, or `release` with `{}` to stop it. The supported range is 1000 to 2000 µs. For a confirmed `joystick_xy`, call `read_joystick` with `{}`. It powers the passive joystick briefly from GPIO17, samples ADC1 on GPIO6 and GPIO7 and reads the active-low switch on GPIO15. The result contains `x_raw`, `y_raw` and `pressed`.
 
 On the `board_io` duplex channel, send exactly three unsigned bytes in red, green, blue order. Each outgoing sample contains five bytes, a four-byte big-endian unsigned board uptime in milliseconds followed by a single debounced BOOT byte (0 released, 1 pressed). Sampling starts on the first tick after opening the channel and follows the current period. Reliable events and commands use the device control path.
 

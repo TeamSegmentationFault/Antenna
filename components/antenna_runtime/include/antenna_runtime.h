@@ -14,6 +14,7 @@ typedef struct {
     void (*guard_fault)(void);
     void (*log)(const char *line);
     void (*quiesce)(void);
+    void (*module_owns_led)(bool owned);
 } antenna_runtime_hooks_t;
 
 typedef struct {

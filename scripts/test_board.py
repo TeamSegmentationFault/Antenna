@@ -89,6 +89,9 @@ class Client:
 
     def job(self, name, **args):
         ref = self.tool(name, **args)
+        return self.wait_job(ref)
+
+    def wait_job(self, ref):
         deadline = time.monotonic() + 100
         while time.monotonic() < deadline:
             job = self.tool("get_job", job_id=ref["job_id"])

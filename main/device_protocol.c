@@ -22,6 +22,7 @@
 #include "psa/crypto.h"
 #include "private_provision.h"
 #include "relay_transport.h"
+#include "status_led.h"
 
 #define ID_CAP 96
 #define CHUNK_SIZE 4096
@@ -29,7 +30,7 @@
 #define MAX_INPUTS 4
 #define MAX_CHANNELS 4
 #define EVENT_QUEUE 16
-#define BUILD_PROFILE "antenna-s3-build@2"
+#define BUILD_PROFILE "antenna-s3-build@3"
 #define HOST_ABI "antenna-host@2"
 #define HEALTH_MS 30000
 #define HEADER_SIZE 21
@@ -272,6 +273,7 @@ static void hello(void)
     cJSON_AddItemToObject(m,"features",cJSON_CreateStringArray(features,4));
     cJSON_AddStringToObject(cJSON_AddObjectToObject(m, "skill_ids"), "platform", "platform/" BUILD_PROFILE);
     cJSON_AddItemToObject(m,"peripherals",inventory_peripherals());
+    cJSON_AddItemToObject(m,"supported_peripheral_ids",inventory_supported_ids());
     add_store_state(m);
     cJSON *limits = cJSON_AddObjectToObject(m, "limits");
     cJSON_AddNumberToObject(limits, "max_blob_bytes", MAX_BLOB);
@@ -291,6 +293,7 @@ static void hello(void)
 static void drop_blob(blob_t *b)
 {
     if (b == receiving) receiving = NULL;
+    if (b->elf) status_led_elf_pending(false);
     free(b->data);
     *b = (blob_t){0};
 }
@@ -355,6 +358,7 @@ static void begin_blob(const cJSON *m)
     b->updated = now_ms();
     b->elf = elf;
     receiving = b;
+    if (elf) status_led_elf_pending(true);
     blob_status(id, "blob.accept", NULL);
     if (b->size == 0) finish_blob(b);
 }
@@ -497,7 +501,8 @@ static void deploy(const cJSON *m)
     } else if ((*deployment && (!expected || !cJSON_IsString(expected) || strcmp(deployment, expected->valuestring))) ||
                (!*deployment && !cJSON_IsNull(expected))) {
         code = "STALE_DEPLOYMENT"; strcpy(error,"Active deployment changed");
-    } else if (strcmp(str(m,"target"),"esp32s3") || strcmp(str(m,"build_profile"),BUILD_PROFILE) ||
+    } else if (strcmp(str(m,"target"),"esp32s3") ||
+               (strcmp(str(m,"build_profile"),BUILD_PROFILE) && strcmp(str(m,"build_profile"),"antenna-s3-build@2")) ||
                strcmp(str(m,"host_abi"),HOST_ABI)) {
         code = "INCOMPATIBLE_ARTIFACT"; strcpy(error,"Target, ABI or build profile mismatch");
     } else if (*outgoing.transfer) {
@@ -728,7 +733,9 @@ void device_protocol_init(void)
     pending_reboot.magic=0;
     ESP_LOGI(TAG, "Device %s boot_id=%s", ANTENNA_DEVICE_ID, boot_id);
     const antenna_runtime_hooks_t hooks = {.event=record_event,.channel_send=queue_frame,
-        .phase=module_diag_phase,.guard_fault=module_diag_guard,.log=module_diag_log,.quiesce=quiesce};
+        .phase=module_diag_phase,.guard_fault=module_diag_guard,.log=module_diag_log,.quiesce=quiesce,
+        .module_owns_led=status_led_module_ownership};
+    status_led_module_ownership(false);
     ESP_ERROR_CHECK(psa_crypto_init() == PSA_SUCCESS ? ESP_OK : ESP_FAIL);
     esp_err_t rc=module_store_init();
     if (rc!=ESP_OK) snprintf(persistence_error,sizeof(persistence_error),"Module store: %s",esp_err_to_name(rc));
@@ -868,12 +875,20 @@ void device_protocol_receive(bool binary, const uint8_t *data, size_t len)
         else if (!strcmp(type,"blob.ready") && outgoing.accepted && outgoing.offset == outgoing.reply.output_size)
             end_output(true,NULL);
         else if (!strcmp(type,"blob.error")) end_output(false,"Relay rejected output");
+    } else if (!strcmp(type,"blob.error")) {
+        for (size_t i = 0; i < MAX_INPUTS + 1; i++) {
+            if (blobs[i].data && !strcmp(blobs[i].transfer, str(m,"transfer_id"))) {
+                drop_blob(&blobs[i]);
+                break;
+            }
+        }
     }
     cJSON_Delete(m);
 }
 
 void device_protocol_tick(void)
 {
+    status_led_tick();
     if (!antenna_runtime_completed()) antenna_runtime_tick();
     bool completed=antenna_runtime_completed() && antenna_runtime_healthy();
     if (trial_data && antenna_runtime_healthy() && (completed || now_ms()-trial_started>=HEALTH_MS)) {

@@ -40,8 +40,9 @@ def export(build_dir, destination):
         for path in directory.rglob("*"):
             if path.is_file() and path.suffix.lower() in (".h", ".inc", ".hpp"):
                 add_file(files, prefix + "/" + path.relative_to(directory).as_posix(), path)
-    if "usb/include" not in includes or "idf/esp_driver_spi/include" not in includes:
-        raise ValueError("Configure the firmware with native USB host and SPI master first")
+    required = {"usb/include", "idf/esp_driver_spi/include", "idf/esp_driver_ledc/include", "idf/esp_adc/include"}
+    if missing := required - set(includes):
+        raise ValueError("Reconfigure the firmware before exporting native headers: " + ", ".join(sorted(missing)))
     config = (build_dir / "config/sdkconfig.h").read_text(encoding="utf-8")
     if re.search(r'^#define \w*(PASSWORD|SSID|TOKEN|PRIVATE_KEY)\w* "[^"]+"', config, re.M):
         raise ValueError("Provisioning values must not be present in the public firmware sdkconfig")

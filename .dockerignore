@@ -11,6 +11,7 @@
 !sdk/**
 !sdk-archive/
 !sdk-archive/antenna-sdk-v1.zip
+!sdk-archive/antenna-sdk-v2.zip
 !skills/
 !skills/**
 **/__pycache__/

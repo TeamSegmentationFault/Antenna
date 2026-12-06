@@ -1,4 +1,5 @@
 #include "antenna_host.h"
+#include "antenna_rgb_timing.h"
 #include <stdio.h>
 #include "driver/gpio.h"
 #include "driver/rmt_tx.h"
@@ -93,17 +94,7 @@ static int write_rgb(uint8_t red, uint8_t green, uint8_t blue)
     err = rmt_tx_wait_all_done(led_channel, 100);
     if (err != ESP_OK) return err;
 
-    const uint8_t grb[] = {green, red, blue};
-    size_t index = 0;
-    for (size_t color = 0; color < sizeof grb; color++) {
-        for (uint8_t bit = 0x80; bit; bit >>= 1) {
-            unsigned high = (grb[color] & bit) ? 13 : 7;
-            symbols[index++] = (rmt_symbol_word_t){
-                .level0 = 1, .duration0 = high, .level1 = 0, .duration1 = 25 - high,
-            };
-        }
-    }
-    symbols[index] = (rmt_symbol_word_t){ .duration0 = 3000, .duration1 = 3000 };
+    antenna_rgb_symbols(symbols, red, green, blue);
     const rmt_transmit_config_t transmit = {0};
     err = rmt_transmit(led_channel, encoder, symbols, sizeof symbols, &transmit);
     return err == ESP_OK ? rmt_tx_wait_all_done(led_channel, 100) : err;

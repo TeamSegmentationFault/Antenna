@@ -12,14 +12,15 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / ".local/run"
-SKILL = ROOT / "skills/platform/antenna-s3-build@2"
+SKILL = ROOT / "skills/platform/antenna-s3-build@3"
 
 
 def package_sdk():
-    old = ROOT / "skills/platform/antenna-s3-build@1/antenna-sdk.zip"
-    old.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ROOT / "sdk-archive/antenna-sdk-v1.zip", old.with_suffix(".tmp"))
-    old.with_suffix(".tmp").replace(old)
+    for version in (1, 2):
+        old = ROOT / f"skills/platform/antenna-s3-build@{version}/antenna-sdk.zip"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / f"sdk-archive/antenna-sdk-v{version}.zip", old.with_suffix(".tmp"))
+        old.with_suffix(".tmp").replace(old)
     source = ROOT / "sdk"
     if not (source / "build.py").is_file():
         raise SystemExit("The SDK source is missing.")

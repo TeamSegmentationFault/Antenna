@@ -11,8 +11,11 @@ from threading import Lock
 from zipfile import ZipFile
 
 
-MEMBERS = ("build.py", "profile.c", "include/antenna_host.h", "examples/button_rgb.c",
-           "examples/button_rgb_plus.c", "exports.def", "native-headers.zip", "README.md", "LICENSE")
+LEGACY_MEMBERS = ("build.py", "profile.c", "include/antenna_host.h", "examples/button_rgb.c",
+                  "examples/button_rgb_plus.c", "exports.def", "native-headers.zip", "README.md", "LICENSE")
+MEMBERS = (*LEGACY_MEMBERS, "include/antenna_rgb_timing.h")
+# The complete v0.2.1 SDK archive, shipped unchanged for profile 2 devices.
+FROZEN_V2_SHA256 = "a6bde761f64c7e9fe27d7571b627ab296aac8e6c5ee431beaf4a4a3885c6689d"
 SDK_ROOT = Path(__file__).resolve().parents[1] / "sdk"
 INPUT = bytes(range(256)) * 288
 
@@ -51,7 +54,8 @@ class ModuleWorkspace:
                    row.get("sha256") == sha for row in map(json.loads, receipts)):
             raise ValueError("SDK archive does not match the verified download receipt")
         with ZipFile(archive) as sdk:
-            for name in MEMBERS:
+            legacy = sha == FROZEN_V2_SHA256
+            for name in LEGACY_MEMBERS if legacy else MEMBERS:
                 info = sdk.getinfo(name)
                 limit = (12 << 20) if name == "native-headers.zip" else (128 << 10)
                 if info.file_size > limit or sdk.namelist().count(name) != 1:
@@ -59,7 +63,7 @@ class ModuleWorkspace:
                 data = sdk.read(info)
                 # The helper executes this recipe on the host. Authenticate its source
                 # against the installed SDK tooling independently of the Relay ticket.
-                if name in {"build.py", "native-headers.zip"}:
+                if not legacy and name in {"build.py", "native-headers.zip"}:
                     trusted = (SDK_ROOT / name).read_bytes()
                     if name == "build.py":
                         trusted = trusted.replace(b"\r\n", b"\n")
