@@ -2,8 +2,17 @@
 
 ## Unreleased
 
-- Fixed browser submissions on the peripheral demo page. Operators can stop the running module and save their selection with the existing origin and CSRF checks.
-- The deployment guide now walks existing v0.1.2 installations through the v0.2.0 upgrade, including the image pin, optional demo password and running version checks.
+## 0.2.1 - 2026-12-06
+
+Operators can again stop the running module and save peripheral selections from a browser. Existing v0.2.0 installations need only update the Relay image.
+
+### Fixed
+
+- The peripheral demo page now sends a referrer policy that preserves the browser's origin on same-origin form submissions. The Relay still checks the origin and CSRF token before each operation.
+
+### Changed
+
+- The deployment guide covers in-place upgrades from v0.1.2 and v0.2.0, including the image pin, optional demo password and running version checks.
 
 ## 0.2.0 - 2026-12-06
 

@@ -2,33 +2,30 @@
 
 Run one Relay per data volume. On the same host, Nginx accepts public HTTPS and WSS on port 443 and forwards requests to `127.0.0.1:18080`. The device, MCP client and SDK build environment all use the same public origin. Only Nginx needs the server certificate and key.
 
-## Upgrade an existing Relay from v0.1.2 to v0.2.0
+## Upgrade an existing Relay
 
 Run these steps in the existing Compose project directory, using the same project name and env file as the running service. This keeps the `relay-data` volume, device identity and credentials in use. Before upgrading, record the current image with `docker compose images relay` and [back up the data and configuration](#back-up-migrate-and-upgrade).
 
-1. Download the Compose file for the release alongside the current file.
+- **From v0.2.0**, keep your Compose file and ESP32 firmware. This patch updates the Relay so browsers can submit the peripheral demo form.
+- **From v0.1.2**, download the new Compose file alongside your existing file.
 
-   ```sh
-   curl -fL https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.2.0/compose.yaml -o compose.v0.2.0.yaml
-   ```
+  ```sh
+  curl -fL https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.2.1/compose.yaml -o compose.v0.2.1.yaml
+  ```
 
-   If you use the stock file, copy it into place with `cp compose.v0.2.0.yaml compose.yaml`. If you maintain a customized file, merge the new image reference and the `ANTENNA_DEMO_PASSWORD` environment mapping into the active service.
+  For the stock file, run `cp compose.v0.2.1.yaml compose.yaml`. For a customized file, merge the image reference and `ANTENNA_DEMO_PASSWORD` environment mapping. To enable the demo page, save an independent password from `openssl rand -hex 32` as `ANTENNA_DEMO_PASSWORD` in your existing `.env`. An empty value disables the page.
 
-2. Edit the existing `.env` and set `ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.2.0`. An explicit v0.1.2 pin overrides the default in the new Compose file. Keep the existing origin, device ID, tokens and local settings. To enable the peripheral demo page, generate an independent password with `openssl rand -hex 32` and save it as `ANTENNA_DEMO_PASSWORD` in the same file. Leaving it empty disables the page.
+Set `ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.2.1` in the existing `.env`. This pin overrides the Compose file default. Keep the existing origin, device ID, tokens and local settings.
 
-3. Check the resolved image, then pull and recreate the Relay.
+```sh
+docker compose config --quiet
+docker compose config --images
+docker compose pull relay
+docker compose up -d relay
+docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$(docker compose ps -q relay)"
+```
 
-   ```sh
-   docker compose config --quiet
-   docker compose config --images
-   docker compose pull relay
-   docker compose up -d relay
-   docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$(docker compose ps -q relay)"
-   ```
-
-   The image list should contain `ghcr.io/teamsegmentationfault/antenna:v0.2.0`. The last command reads the running container's label and should print `0.2.0`.
-
-4. Connect an MCP client to the public HTTPS origin with the existing agent credential. Check that `initialize` returns `serverInfo.version` equal to `0.2.0` and that `list_devices` and `list_skills` succeed. If the demo is enabled, open `/_demo/peripherals` at the same origin and sign in as `demo`. Upgrade the ESP32 firmware after the public Relay passes these checks.
+The resolved image should be `ghcr.io/teamsegmentationfault/antenna:v0.2.1`. The running container's version label should be `0.2.1`. Connect an MCP client to the public HTTPS origin with the existing agent credential. Check that `initialize` returns `serverInfo.version` equal to `0.2.1` and that `list_devices` and `list_skills` succeed. If the demo is enabled, open `/_demo/peripherals` at the same origin and sign in as `demo`. For a v0.1.2 migration, upgrade the ESP32 firmware after the Relay passes these checks.
 
 ## Install a new production Relay on Arch Linux
 
@@ -38,7 +35,7 @@ Point the relay's DNS name at the host, allow inbound TCP 443, and provision its
 sudo pacman -Syu --needed docker docker-compose
 sudo systemctl enable --now docker
 mkdir -p ~/antenna && cd ~/antenna
-curl -fLO https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.2.0/compose.yaml
+curl -fLO https://raw.githubusercontent.com/TeamSegmentationFault/Antenna/v0.2.1/compose.yaml
 ```
 
 For a new installation, create a private `.env` file in this directory. Replace `relay.example.org` with the certificate's name and generate independent credentials once.
@@ -46,7 +43,7 @@ For a new installation, create a private `.env` file in this directory. Replace 
 ```sh
 umask 077
 cat > .env <<EOF
-ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.2.0
+ANTENNA_IMAGE=ghcr.io/teamsegmentationfault/antenna:v0.2.1
 ANTENNA_BASE_URL=https://relay.example.org
 ANTENNA_DEVICE_ID=board-demo
 ANTENNA_AGENT_TOKEN=$(openssl rand -hex 32)
@@ -199,7 +196,7 @@ In an activated ESP-IDF v6.1.1 PowerShell environment, build from the repository
 
 Set the MCP client's Streamable HTTP endpoint to the Relay's HTTPS origin or its `/mcp` path. Send the agent bearer credential. Call `list_devices` and `list_skills` or use MCP resources for discovery. A provisioned device with no accepted hello has `inventory_known: false`. An offline device retains its last confirmed inventory. Fetch the platform Skill with `get_skill` for a scoped SDK download and verify its advertised SHA-256.
 
-For a demonstration, set `ANTENNA_DEMO_PASSWORD` to an independent secret in the Relay environment. Open `/_demo/peripherals` at the HTTPS origin and sign in as `demo`. Leave the variable empty to disable the page. SQLite stores the desired revision across restarts. Confirm the applied revision before invoking hardware. Stop the running module in the page to enable editing. GPIO assignments come from the board profile. Production rollout starts with the updated Relay, followed by the firmware and matching module SDK.
+For a demonstration, set `ANTENNA_DEMO_PASSWORD` to an independent secret in the Relay environment. Open `/_demo/peripherals` at the HTTPS origin and sign in as `demo`. Leave the variable empty to disable the page. SQLite stores the desired revision across restarts. Confirm the applied revision before invoking hardware. Stop the running module in the page to enable editing. GPIO assignments come from the board profile.
 
 Follow the v2 plan for the staged rollout, including the production hardware checks. [Peripheral and recovery acceptance plan](plans/0005-native-peripherals-and-recovery.md)
 
