@@ -21,3 +21,15 @@ The joystick power arrangement is specific to two passive 10 kΩ potentiometers 
 5. Check white at idle, yellow during an ELF transfer from idle, green when the example starts and white again after stop. A short transfer may produce only one visible yellow frame. To check application ownership, change the LED through the RGB example and verify that the application color holds until stop.
 
 Run the production hardware test from an activated toolchain with `python scripts/test_controls.py --expect-boot <boot-uuid>`. The test obtains the SDK through MCP, builds both examples, commands the servo at 1500, 1450, 1550 and 1500 µs, releases PWM, then samples the joystick for 30 seconds. It stops each example after the test. Use the positional argument `servo` or `joystick` to repeat one test. The capture directory printed at startup contains the sampled values and their elapsed times.
+
+## Production board results, 2026-12-06
+
+The N16R8 DevKit was flashed with v0.3.0 over USB Serial/JTAG. A watchdog reset started the application after the initial RTS reset left the chip in download mode. The serial boot ID matched the first authenticated production snapshot. A Codex client discovered 14 MCP tools and obtained the SDK attachment metadata. The hardware test downloaded and verified the archive. The board confirmed the display, servo and joystick selection with the camera unplugged.
+
+| Check | Board or operator observation |
+| --- | --- |
+| Passive joystick | 88 samples in a 65-second window. Both axes reached 0 and 4095. The switch was pressed in 7 samples and released in 81. The final released sample read X = 1947 and Y = 1889. |
+| SG90 | The operator observed two distinct movements with the replacement servo. GPIO16 input feedback recorded 20 PWM cycles across the 1500, 1450, 1550 and 1500 µs commands. The measured period bounds were 19,996–20,004 µs. The test commanded neutral, released PWM and stopped the module. |
+| RGB lifecycle and v2 compatibility | Starting from idle white, the board loaded a v2 ELF on the v3 firmware, verified all 96 KiB of application data and ran its RGB operation. The operator saw flashing yellow during transfer, green at entry, purple under application control and white again after stop. |
+
+The previously installed camera module returned a stop error with the camera disconnected. The resident firmware restarted and came back idle with automatic module startup disabled. During a separate 320 KiB payload test the device link disconnected once and resumed with the same boot ID. A second 320 KiB test completed in 3.7 seconds, verified all 327,680 payload bytes on the board and stopped cleanly. The cause of the first disconnect remains undetermined.
