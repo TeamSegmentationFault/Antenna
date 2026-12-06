@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed browser submissions on the peripheral demo page. Operators can stop the running module and save their selection with the existing origin and CSRF checks.
 - The deployment guide now walks existing v0.1.2 installations through the v0.2.0 upgrade, including the image pin, optional demo password and running version checks.
 
 ## 0.2.0 - 2026-12-06

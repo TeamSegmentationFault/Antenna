@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/xml"
 	"io"
 	"net/http"
 	"net/url"
@@ -133,12 +134,72 @@ func TestRebootReceiptAfterLostAcknowledgement(t *testing.T) {
 	}
 }
 
+// Read hidden controls from the HTML that an authenticated operator receives.
+func (h *deviceHarness) demoForm(action string) url.Values {
+	h.t.Helper()
+	req, err := http.NewRequestWithContext(h.ctx, "GET", h.origin+"/_demo/peripherals", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.SetBasicAuth("demo", "operator-only")
+	res, err := h.http.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		h.t.Fatalf("GET demo form: %s", res.Status)
+	}
+	if got := res.Header.Get("Referrer-Policy"); got != "same-origin" {
+		h.t.Fatalf("demo form Referrer-Policy = %q, want same-origin", got)
+	}
+
+	decoder := xml.NewDecoder(res.Body)
+	decoder.Strict = false
+	decoder.AutoClose = xml.HTMLAutoClose
+	var form url.Values
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			h.t.Fatalf("demo page did not offer %q form", action)
+		}
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		switch tag := token.(type) {
+		case xml.StartElement:
+			if tag.Name.Local != "form" && tag.Name.Local != "input" {
+				continue
+			}
+			attrs := map[string]string{}
+			for _, attr := range tag.Attr {
+				attrs[attr.Name.Local] = attr.Value
+			}
+			if tag.Name.Local == "form" && attrs["method"] == "post" {
+				form = url.Values{}
+			}
+			if tag.Name.Local == "input" && form != nil && attrs["type"] == "hidden" {
+				form.Set(attrs["name"], attrs["value"])
+			}
+		case xml.EndElement:
+			if tag.Name.Local == "form" {
+				if form.Get("action") == action {
+					return form
+				}
+				form = nil
+			}
+		}
+	}
+}
+
 func (h *deviceHarness) demoPost(vals url.Values, origin string) int {
 	h.t.Helper()
 	req, _ := http.NewRequestWithContext(h.ctx, "POST", h.origin+"/_demo/peripherals", strings.NewReader(vals.Encode()))
 	req.SetBasicAuth("demo", "operator-only")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Origin", origin)
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
 	client := *h.http
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
@@ -162,15 +223,21 @@ func TestDesiredConfigAndBoardControl(t *testing.T) {
 	h := newConfiguredHarness(t, "", func(c *Config) { c.DemoPassword = "operator-only" })
 	base := []string{"boot_button", "rgb_led"}
 	h.connectV2("first", 1, base, nil, nil)
-	save := url.Values{"action": {"save"}, "csrf": {h.service.formToken}, "revision": {"1"}, "peripheral": {"st7789_gmt020"}}
-	if h.demoPost(save, "https://other.invalid") != 403 {
-		t.Fatal("accepted cross-origin edit")
+	save := h.demoForm("save")
+	save.Set("peripheral", "st7789_gmt020")
+	for _, origin := range []string{"null", "", "https://other.invalid"} {
+		if got := h.demoPost(save, origin); got != http.StatusForbidden {
+			t.Fatalf("save with Origin %q returned %d, want 403", origin, got)
+		}
 	}
-	save.Set("csrf", "bad")
-	if h.demoPost(save, h.origin) != 403 {
-		t.Fatal("accepted invalid CSRF")
+	csrf := save.Get("csrf")
+	for _, bad := range []string{"", "bad"} {
+		save.Set("csrf", bad)
+		if got := h.demoPost(save, h.origin); got != http.StatusForbidden {
+			t.Fatalf("save with invalid CSRF returned %d, want 403", got)
+		}
 	}
-	save.Set("csrf", h.service.formToken)
+	save.Set("csrf", csrf)
 	if h.demoPost(save, h.origin) != 303 || h.demoPost(save, h.origin) != 409 {
 		t.Fatal("revision guard failed")
 	}
@@ -191,19 +258,26 @@ func TestDesiredConfigAndBoardControl(t *testing.T) {
 	if h.demoPost(save, h.origin) != 409 {
 		t.Fatal("editing active module succeeded")
 	}
-	args := Object{"device_id": "board-demo", "expected_boot_id": "first", "expected_active": "old", "request_id": "guarded-stop"}
-	stop := h.tool("stop_module", args)
+	stop := h.demoForm("stop")
+	if got := h.demoPost(stop, h.origin); got != http.StatusSeeOther {
+		t.Fatalf("valid stop form returned %d, want 303", got)
+	}
 	wire := h.read("module.stop")
+	stopJob := wire["job_id"]
+	if wire["request_id"] != stop.Get("request_id") || wire["expected_boot_id"] != "first" || wire["expected_active"] != "old" {
+		t.Fatalf("stop command did not match operator form: %v", wire)
+	}
 	for i := 0; i < maxJobLogs+5; i++ {
-		h.send(Object{"type": "job.diagnostic", "job_id": stop["job_id"], "level": "info", "message": "stopping", "uptime_ms": i})
+		h.send(Object{"type": "job.diagnostic", "job_id": stopJob, "level": "info", "message": "stopping", "uptime_ms": i})
 	}
 	h.send(Object{"type": "module.result", "ok": true, "job_id": wire["job_id"], "active_deployment": nil, "previous_deployment": active})
-	awaitCheck(t, func() bool { return h.tool("get_job", Object{"job_id": stop["job_id"]})["state"] == "succeeded" })
-	j := h.tool("get_job", Object{"job_id": stop["job_id"]})
+	awaitCheck(t, func() bool { return h.tool("get_job", Object{"job_id": stopJob})["state"] == "succeeded" })
+	j := h.tool("get_job", Object{"job_id": stopJob})
 	if len(list(j["diagnostics"])) != maxJobLogs || intValue(asObject(list(j["diagnostics"])[0])["uptime_ms"]) != 5 || j["diagnostics_truncated"] != true || intValue(j["diagnostics_dropped"]) != 5 {
 		t.Fatalf("diagnostic retention %v", j)
 	}
-	if dup := h.tool("stop_module", args); dup["job_id"] != stop["job_id"] {
+	args := Object{"device_id": "board-demo", "expected_boot_id": "first", "expected_active": "old", "request_id": stop.Get("request_id")}
+	if dup := h.tool("stop_module", args); dup["job_id"] != stopJob {
 		t.Fatal("stop retry was not idempotent")
 	}
 	h.rejected("stop_module", Object{"device_id": "board-demo", "expected_boot_id": "unexpected", "expected_active": "old", "request_id": "stale"}, "STALE_BOOT")
