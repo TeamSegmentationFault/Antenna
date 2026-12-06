@@ -15,7 +15,7 @@ var demoPage = template.Must(template.New("hardware").Parse(peripheralPage))
 
 type demoChoice struct {
 	peripheralChoice
-	Desired, Applied bool
+	Desired, Applied, Supported bool
 }
 type demoView struct {
 	Device, Token, Boot, Active, State, Error, RequestID string
@@ -49,14 +49,17 @@ func (s *Service) demoView() (demoView, error) {
 		switch {
 		case !supports(snap, "inventory.apply"):
 			v.State = "Firmware update required"
+		case !selectionSupported(snap, p.IDs):
+			v.State = "Desired selection requires newer board firmware"
 		case p.applied(snap):
 			v.State = "Confirmed by board"
 		case p.Failure != "":
 			v.State = "Board rejected the selection"
 		}
 	}
+	supported := supportedPeripheralIDs(snap)
 	for _, c := range peripheralCatalog {
-		v.Choices = append(v.Choices, demoChoice{c, slices.Contains(p.IDs, c.ID), slices.Contains(ids, c.ID)})
+		v.Choices = append(v.Choices, demoChoice{c, slices.Contains(p.IDs, c.ID), slices.Contains(ids, c.ID), slices.Contains(supported, c.ID)})
 	}
 	return v, nil
 }

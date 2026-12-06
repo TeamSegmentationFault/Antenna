@@ -334,6 +334,98 @@ func TestOfflineSelectionSurvivesRestartAndReconciles(t *testing.T) {
 	}
 }
 
+func TestAdvertisedInventoryAcrossFirmwareChanges(t *testing.T) {
+	h := newConfiguredHarness(t, "", func(c *Config) { c.DemoPassword = "operator-only" })
+	base := []string{"boot_button", "rgb_led"}
+	additions := []string{"servo_sg90", "joystick_xy"}
+	all := slices.Concat(legacyPeripheralIDs, additions)
+	v3 := Object{"build_profile": "antenna-s3-build@3", "supported_peripheral_ids": all}
+	assertChoices := func(enabled bool) {
+		t.Helper()
+		view, err := h.service.demoView()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var checked int
+		for _, c := range view.Choices {
+			if slices.Contains(additions, c.ID) {
+				checked++
+				if c.Supported != enabled {
+					t.Fatalf("demo choice %s supported = %v, want %v", c.ID, c.Supported, enabled)
+				}
+			}
+		}
+		if checked != len(additions) {
+			t.Fatal("missing optional demo choices")
+		}
+	}
+
+	assertChoices(false)
+	h.connectV2("old", 1, base, nil, nil)
+	assertChoices(false)
+	form := h.demoForm("save")
+	form["peripheral"] = additions
+	if got := h.demoPost(form, h.origin); got != http.StatusConflict {
+		t.Fatalf("legacy board accepted new peripherals: HTTP %d", got)
+	}
+	h.board.Close()
+	h.connectV2Hello("upgraded", 1, base, nil, nil, v3)
+	assertChoices(true)
+	h.board.Close()
+	awaitCheck(t, func() bool { return h.tool("inspect_device", Object{})["online"] == false })
+	if got := h.demoPost(form, h.origin); got != http.StatusSeeOther {
+		t.Fatalf("offline save for known v3 board: HTTP %d", got)
+	}
+
+	h.connectV2("downgraded", 1, base, nil, nil)
+	// A saved selection still targets the upgraded board; don't send it to old firmware.
+	h.service.mu.Lock()
+	peer := h.service.peers["board-demo"].(*boardLink)
+	h.service.mu.Unlock()
+	if err := h.service.pushInventory(peer); err != nil {
+		t.Fatal(err)
+	}
+	h.service.mu.Lock()
+	sent := peer.inventoryWaiting || peer.inventorySent > 0
+	h.service.mu.Unlock()
+	if sent {
+		t.Fatal("unavailable peripheral selection dispatched to old firmware")
+	}
+	assertChoices(false)
+	h.board.Close()
+
+	h.connectV2Hello("upgraded-again", 1, base, nil, nil, v3)
+	wire := h.read("inventory.apply")
+	selected := slices.Concat(base, additions)
+	if rev := intValue(wire["inventory_revision"]); rev != 2 || objectJSON(wire["peripheral_ids"]) != objectJSON(selected) {
+		t.Fatalf("unexpected desired selection %v", wire)
+	}
+	confirmed := make([]Object, 0, len(selected))
+	for _, id := range selected {
+		confirmed = append(confirmed, testPeripheral(id))
+	}
+	h.send(Object{"type": "inventory.result", "inventory_revision": 2, "ok": true, "peripherals": confirmed})
+	awaitCheck(t, func() bool {
+		snap := h.tool("inspect_device", Object{})
+		return intValue(snap["inventory_revision"]) == 2 && sameSelection(snap, selected) && slices.Equal(supportedPeripheralIDs(snap), all)
+	})
+}
+
+func TestValidateSupportedPeripheralIDs(t *testing.T) {
+	implicit := Object{"features": []any{"inventory.apply"}, "peripherals": []any{testPeripheral("joystick_xy")}}
+	if err := validateInventorySupport(implicit); err == nil {
+		t.Error("accepted new peripheral without advertised support")
+	}
+	for _, invalid := range []any{nil, "servo_sg90", []any{"boot_button"},
+		[]any{"boot_button", "rgb_led", "servo_sg90", "servo_sg90"},
+		[]any{"boot_button", "rgb_led", 3}, []any{"boot_button", "rgb_led"}} {
+		snap := Object{"supported_peripheral_ids": invalid, "peripherals": []any{testPeripheral("servo_sg90")}}
+		if err := validateInventorySupport(snap); err == nil {
+			t.Errorf("accepted invalid supported IDs %v", invalid)
+		}
+	}
+}
+
 func TestCorrelateControlAndCrashAfterLostReply(t *testing.T) {
 	cfg := Config{DeviceID: "board-demo", DataDir: t.TempDir()}
 	s, err := openService(cfg)

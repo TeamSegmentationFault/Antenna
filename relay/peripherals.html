@@ -11,8 +11,8 @@
 {{if .CanStop}}<form method="post"><input type="hidden" name="csrf" value="{{.Token}}"><input type="hidden" name="action" value="stop"><input type="hidden" name="boot" value="{{.Boot}}"><input type="hidden" name="active" value="{{.Active}}"><input type="hidden" name="request_id" value="{{.RequestID}}"><button>Stop application</button></form>{{end}}</section>
 <section><form method="post"><input type="hidden" name="csrf" value="{{.Token}}"><input type="hidden" name="action" value="save"><input type="hidden" name="revision" value="{{.Desired}}">
 <table><thead><tr><th>Peripheral</th><th>Desired</th><th>Confirmed</th></tr></thead><tbody>
-{{range .Choices}}<tr><td><label for="{{.ID}}">{{.Label}}</label>{{if .Builtin}} <small>(built in)</small>{{end}}</td>
-<td><input type="checkbox" id="{{.ID}}" name="peripheral" value="{{.ID}}" {{if .Desired}}checked{{end}} {{if or .Builtin (not $.Editable)}}disabled{{end}}></td>
+{{range .Choices}}<tr><td><label for="{{.ID}}">{{.Label}}</label>{{if .Builtin}} <small>(built in)</small>{{else if not .Supported}} <small>(requires firmware support)</small>{{end}}</td>
+<td><input type="checkbox" id="{{.ID}}" name="peripheral" value="{{.ID}}" {{if .Desired}}checked{{end}} {{if or .Builtin (not .Supported) (not $.Editable)}}disabled{{end}}></td>
 <td>{{if lt $.Applied 0}}Unknown{{else if .Applied}}Enabled{{else}}Disabled{{end}}</td></tr>{{end}}
 </tbody></table><p><button {{if not .Editable}}disabled{{end}}>Save selection</button></p></form></section>
 </main></body></html>

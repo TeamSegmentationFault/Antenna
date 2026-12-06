@@ -22,6 +22,22 @@ var shaPattern = regexp.MustCompile("^[a-f0-9]{64}$")
 var outputPattern = regexp.MustCompile("^out-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 var skillPattern = regexp.MustCompile("^[a-z0-9_-]+/[a-zA-Z0-9_.-]+@[a-zA-Z0-9_.-]+$")
 
+// The S3 v3 build adds native drivers to the v2 import table and keeps its ABI.
+func checkELFCompatibility(board, artifact Object) error {
+	for _, key := range []string{"target", "host_abi", "build_profile"} {
+		value := asString(artifact[key])
+		if value != "" && value == asString(board[key]) {
+			continue
+		}
+		if key == "build_profile" && board["target"] == "esp32s3" && board["host_abi"] == "antenna-host@2" &&
+			board[key] == "antenna-s3-build@3" && value == "antenna-s3-build@2" {
+			continue
+		}
+		return problem("INCOMPATIBLE_ELF", "incompatible "+key)
+	}
+	return nil
+}
+
 func (s *Service) prepare(a Object) (Object, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -42,10 +58,8 @@ func (s *Service) prepare(a Object) (Object, error) {
 	prefix := "in-"
 	if kind == "elf" {
 		prefix = "art-"
-		for _, field := range []string{"build_profile", "host_abi", "target"} {
-			if asString(a[field]) == "" || a[field] != snap[field] {
-				return nil, problem("INCOMPATIBLE_ELF", "incompatible "+field)
-			}
+		if err := checkELFCompatibility(snap, a); err != nil {
+			return nil, err
 		}
 	} else if kind == "input" {
 		if dep := asString(a["deployment_id"]); dep == "" || dep != activeID(snap) {

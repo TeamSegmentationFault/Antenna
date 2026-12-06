@@ -17,6 +17,60 @@ var peripheralCatalog = []peripheralChoice{
 	{"rgb_led", "RGB LED · GPIO38", true},
 	{"st7789_gmt020", "ST7789 GMT020 display · SPI2 SCLK GPIO12, MOSI GPIO11, CS GPIO10, DC GPIO4, RST GPIO5, BL 3V3", false},
 	{"cam12_usb", "CAM12-720P-V2 camera · USB D− GPIO19, D+ GPIO20, external 5 V VBUS", false},
+	{"servo_sg90", "SG90 servo · PWM GPIO16, 4.8–5 V servo supply, common GND", false},
+	{"joystick_xy", "Analog XY joystick · X GPIO6 (ADC1 CH5), Y GPIO7 (ADC1 CH6), SW GPIO15, switched power GPIO17, common GND", false},
+}
+
+// Boards predating supported_peripheral_ids recognize only the original assembly.
+var legacyPeripheralIDs = []string{"boot_button", "rgb_led", "st7789_gmt020", "cam12_usb"}
+
+func supportedPeripheralIDs(snap Object) []string {
+	advertised, ok := snap["supported_peripheral_ids"]
+	if !ok {
+		return legacyPeripheralIDs
+	}
+	ids := make([]string, 0, len(list(advertised)))
+	for _, v := range list(advertised) {
+		ids = append(ids, asString(v))
+	}
+	return ids
+}
+
+func validateInventorySupport(snap Object) error {
+	if _, ok := snap["supported_peripheral_ids"]; !ok {
+		if supports(snap, "inventory.apply") && !selectionSupported(snap, reportedIDs(snap)) {
+			return errors.New("configured peripheral requires an advertised capability")
+		}
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, id := range supportedPeripheralIDs(snap) {
+		if id == "" || seen[id] {
+			return errors.New("invalid supported peripheral ID")
+		}
+		seen[id] = true
+	}
+	for _, c := range peripheralCatalog {
+		if c.Builtin && !seen[c.ID] {
+			return errors.New("missing built-in peripheral in supported IDs")
+		}
+	}
+	for _, id := range reportedIDs(snap) {
+		if !seen[id] {
+			return errors.New("configured peripheral is not listed as supported")
+		}
+	}
+	return nil
+}
+
+func selectionSupported(snap Object, ids []string) bool {
+	supported := supportedPeripheralIDs(snap)
+	for _, id := range ids {
+		if !slices.Contains(supported, id) {
+			return false
+		}
+	}
+	return true
 }
 
 func selectedIDs(raw []string) ([]string, error) {
@@ -126,6 +180,9 @@ func (s *Service) saveSelection(device string, expected int64, raw []string) err
 	if snap != nil && !supports(snap, "inventory.apply") {
 		return problem("UNSUPPORTED_FIRMWARE", "this firmware cannot apply a peripheral selection")
 	}
+	if !selectionSupported(snap, ids) {
+		return problem("UNSUPPORTED_PERIPHERAL", "the board must advertise support for the selected peripherals")
+	}
 	if activeID(snap) != "" {
 		return problem("MODULE_ACTIVE", "stop the current application before changing peripherals")
 	}
@@ -156,7 +213,7 @@ func (s *Service) pushInventory(p *boardLink) error {
 		return err
 	}
 	policy, err := s.policy(p.device)
-	if err != nil || policy.applied(snap) || p.inventoryWaiting || p.inventorySent == policy.Revision {
+	if err != nil || policy.applied(snap) || p.inventoryWaiting || p.inventorySent == policy.Revision || !selectionSupported(snap, policy.IDs) {
 		return err
 	}
 	p.inventorySent = policy.Revision

@@ -25,7 +25,11 @@ func TestColdRestoredModuleInputOutputEvent(t *testing.T) {
 	h.board.Close()
 	fresh := "dep-" + newID()
 	active := Object{"deployment_id": fresh, "artifact_id": art, "sha256": digest(string(image)), "operations": ops, "channels": []Object{}}
-	h.connectV2("cold", 1, peripherals, active, nil, Object{"state": "confirmed", "autostart": true, "current": active})
+	// Updating the resident firmware preserves the qualified v2 ELF in Flash.
+	h.connectV2Hello("cold", 1, peripherals, active, nil, Object{
+		"build_profile": "antenna-s3-build@3",
+		"persistence":   Object{"state": "confirmed", "autostart": true, "current": active},
+	})
 	if activeID(h.tool("inspect_device", Object{})) != fresh {
 		t.Fatal("restored activation not visible")
 	}
@@ -73,4 +77,27 @@ func TestColdRestoredModuleInputOutputEvent(t *testing.T) {
 	h.send(Object{"type": "blob.begin", "transfer_id": uuid.NewString(), "purpose": "output", "object_id": "out-" + newID(), "deployment_id": active["deployment_id"], "sha256": digest(""), "size_bytes": 0, "media_type": "text/plain"})
 	h.read("blob.accept")
 	h.read("blob.error")
+}
+
+func TestELFProfileCompatibility(t *testing.T) {
+	tuple := func(profile string) Object {
+		return Object{"target": "esp32s3", "host_abi": "antenna-host@2", "build_profile": profile}
+	}
+	const v2, v3 = "antenna-s3-build@2", "antenna-s3-build@3"
+	for _, tc := range []struct {
+		board, elf, overrideField, overrideValue string
+		compatible                               bool
+	}{
+		{v2, v2, "", "", true}, {v3, v3, "", "", true}, {v3, v2, "", "", true},
+		{v2, v3, "", "", false}, {v3, "", "", "", false},
+		{v3, v2, "target", "esp32", false}, {v3, v2, "host_abi", "antenna-host@1", false},
+	} {
+		artifact := tuple(tc.elf)
+		if tc.overrideField != "" {
+			artifact[tc.overrideField] = tc.overrideValue
+		}
+		if err := checkELFCompatibility(tuple(tc.board), artifact); (err == nil) != tc.compatible {
+			t.Errorf("board %s, artifact %v: expected compatible=%t, got %v", tc.board, artifact, tc.compatible, err)
+		}
+	}
 }

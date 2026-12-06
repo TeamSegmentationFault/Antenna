@@ -31,17 +31,19 @@ func bindRestoredActivation(tx *sql.Tx, device string, hello Object) error {
 	if !ok || uuid.Validate(uuidText) != nil || !shaPattern.MatchString(sha) || artifact == "" || slot["deployment_id"] != dep || slot["artifact_id"] != artifact || slot["sha256"] != sha {
 		return nil
 	}
-	var origin string
-	err := tx.QueryRow(`SELECT j.id FROM objects o JOIN jobs j ON j.device=o.device AND json_extract(j.args,'$.artifact_id')=o.id
+	var origin, meta string
+	err := tx.QueryRow(`SELECT j.id, o.meta FROM objects o JOIN jobs j ON j.device=o.device AND json_extract(j.args,'$.artifact_id')=o.id
 		WHERE o.device=? AND o.id=? AND o.kind='elf' AND json_extract(o.meta,'$.sha256')=?
-		AND json_extract(o.meta,'$.target')=? AND json_extract(o.meta,'$.host_abi')=? AND json_extract(o.meta,'$.build_profile')=?
 		AND j.kind='deploy' AND j.state IN ('running','succeeded','unknown') ORDER BY j.rowid DESC LIMIT 1`,
-		device, artifact, sha, hello["target"], hello["host_abi"], hello["build_profile"]).Scan(&origin)
+		device, artifact, sha).Scan(&origin, &meta)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if checkELFCompatibility(hello, parseObject(meta)) != nil {
+		return nil
 	}
 	// A reconnect on the same boot repeats the receipt, but must never reassign it.
 	row, err := tx.Exec(`INSERT INTO restored_activations(device,dep,boot,artifact,sha,origin_job) VALUES(?,?,?,?,?,?)

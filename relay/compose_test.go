@@ -83,7 +83,13 @@ func TestComposeProxy(t *testing.T) {
 	}
 
 	var sdks []Object
-	for _, id := range []string{"platform/antenna-s3-build@1", "platform/antenna-s3-build@2"} {
+	for _, id := range []string{"device/servo-sg90@1", "device/joystick-xy@1"} {
+		skill := h.tool("get_skill", Object{"skill_id": id})
+		if skill["skill_id"] != id || asString(skill["body"]) == "" {
+			t.Fatalf("missing peripheral skill %s", id)
+		}
+	}
+	for _, id := range []string{"platform/antenna-s3-build@1", "platform/antenna-s3-build@2", "platform/antenna-s3-build@3"} {
 		skill := h.tool("get_skill", Object{"skill_id": id})
 		files := list(skill["attachments"])
 		if len(files) != 1 {
@@ -178,8 +184,8 @@ func TestComposePersistence(t *testing.T) {
 	if o := h.tool("inspect_device", Object{}); o["online"] != false || o["boot_id"] != "proxy-smoke" {
 		t.Fatal("missing persisted device snapshot")
 	}
-	if len(receipt.SDKs) != 2 {
-		t.Fatal("expected both versioned SDKs")
+	if len(receipt.SDKs) != 3 {
+		t.Fatal("expected all three versioned SDKs")
 	}
 	for i, descriptor := range receipt.SDKs {
 		verifySDK(h, descriptor, i+1)
@@ -218,6 +224,9 @@ func verifySDK(h *deviceHarness, descriptor Object, version int) {
 	if version == 1 && (len(archive) != 12422 || digest(string(archive)) != "07ca608c86a29555a00a65e5924fab2e36ba2fbcfa21d58f17085b7f8ff01e57") {
 		t.Fatal("the frozen v1 SDK changed")
 	}
+	if version == 2 && digest(string(archive)) != "a6bde761f64c7e9fe27d7571b627ab296aac8e6c5ee431beaf4a4a3885c6689d" {
+		t.Fatal("the frozen v2 SDK changed")
+	}
 	sdk, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {
 		t.Fatal(err)
@@ -229,11 +238,21 @@ func verifySDK(h *deviceHarness, descriptor Object, version int) {
 		}
 		if name == "include/antenna_host.h" {
 			header, err := io.ReadAll(f)
-			if err != nil || bytes.Contains(header, []byte("antenna_finish(")) != (version == 2) {
+			if err != nil || bytes.Contains(header, []byte("antenna_finish(")) != (version >= 2) {
 				t.Fatalf("SDK v%d ABI/header mismatch", version)
 			}
 		}
 		f.Close()
 	}
-
+	if version == 3 {
+		exports, err := sdk.Open("exports.def")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer exports.Close()
+		catalog, err := io.ReadAll(exports)
+		if err != nil || !bytes.Contains(catalog, []byte("ANTENNA_EXPORT(ledc_timer_config)")) || !bytes.Contains(catalog, []byte("ANTENNA_EXPORT(adc_oneshot_read)")) {
+			t.Fatal("v3 SDK is missing PWM or ADC imports")
+		}
+	}
 }

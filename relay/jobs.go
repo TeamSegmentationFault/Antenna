@@ -94,6 +94,9 @@ func validateHello(device string, h Object) error {
 			return errors.New("invalid peripheral address")
 		}
 	}
+	if err := validateInventorySupport(h); err != nil {
+		return err
+	}
 	if _, ok := h["active_deployment"]; !ok {
 		return errors.New("missing active_deployment")
 	}
@@ -248,10 +251,8 @@ func (s *Service) validateJob(kind string, a, snap Object) (Object, error) {
 		if intValue(artifact["size_bytes"]) > intValue(asObject(snap["limits"])["max_blob_bytes"]) {
 			return nil, problem("SIZE_LIMIT", "ELF exceeds the current device limit")
 		}
-		for _, k := range []string{"target", "build_profile", "host_abi"} {
-			if artifact[k] != snap[k] {
-				return nil, problem("INCOMPATIBLE_ELF", "incompatible "+k)
-			}
+		if err := checkELFCompatibility(snap, artifact); err != nil {
+			return nil, err
 		}
 		payload["artifact"] = artifact
 	} else {
