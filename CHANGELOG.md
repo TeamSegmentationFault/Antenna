@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+Agents can drive an SG90 servo and read a passive XY joystick using the v3 native SDK. The DevKit's RGB LED shows the application lifecycle, and the Relay continues to serve older boards and their original SDKs.
+
+### Added
+
+- Independent servo and joystick declarations with fixed wiring, versioned Skills and native SDK examples. The demo page uses the board's reported peripheral capabilities.
+- A white idle light, yellow blink during resident-owned ELF transfers and green at application entry. Applications can override the light until they stop.
+
+### Changed
+
+- New ESP32-S3 firmware accepts both v2 and v3 modules, including previously qualified v2 modules restored from Flash. The v3 profile adds LEDC PWM and ADC oneshot imports while retaining host ABI v2.
+
 ## 0.2.1 - 2026-12-06
 
 Operators can again stop the running module and save peripheral selections from a browser. Existing v0.2.0 installations need only update the Relay image.

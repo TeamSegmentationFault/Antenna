@@ -1,6 +1,6 @@
 # Antenna ESP32-S3 module SDK v3
 
-This kit targets `antenna-host@2` and `antenna-s3-build@3` on an ESP32-S3. Inspect the board for its target, build profile and accepted build profiles before uploading an ELF. Profile 3 includes native LEDC PWM and ADC one-shot drivers. A profile 3 board also accepts profile 2 artifacts built with the same host ABI. An older board can use the frozen SDK associated with its own profile.
+This kit targets `antenna-host@2` and `antenna-s3-build@3` on an ESP32-S3. Inspect the board for its target, host ABI and current build profile. Profile 3 includes native LEDC PWM and ADC one-shot drivers. A profile 3 board also accepts profile 2 artifacts built with the same host ABI. When uploading a profile 2 artifact, pass `build_profile: "antenna-s3-build@2"` to match the ELF. An older board can use the frozen SDK associated with its own profile.
 
 ## Build
 

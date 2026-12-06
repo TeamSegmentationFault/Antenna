@@ -2,6 +2,8 @@
 
 ## Decision
 
+The resident firmware's ownership of the RGB LED while the board is idle or deploying changed in [ADR 0004](0004-native-controls-and-status-led.md).
+
 One authenticated ESP32-S3 controls the demo peripherals. The Relay stores an operator's assembly selection. The board maps instance IDs to fixed GPIOs, acknowledges applied revisions and supplies the inventory shown to agents. An operator declaration and an observation from physical I/O carry different evidence. The board's resources expose both the identity source and the application capabilities registered by the current ELF.
 
 Trusted applications own their peripherals. Host ABI v2 provides module registration, message exchange and lifecycle hooks. The compiler kit carries matching native headers and an import catalog. Applications use native functions, registers and their own compatible driver sources. The boot button, LED, screen and USB class logic belong to modules. A running application must release resources on stop or the resident firmware recovers through a controlled restart.

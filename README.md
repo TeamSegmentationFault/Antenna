@@ -58,13 +58,15 @@ The local launcher reads `.local/run/relay.json`. Configure your MCP client's St
 
 ## Using the running module
 
-Discover GPIO bindings, build profile and operations with `inspect_device`. Read the platform and peripheral skills using the returned IDs. Use `prepare_upload` and an authenticated raw HTTP PUT to transfer an ELF or binary input. Use `deploy_module` or `invoke_module`, then poll `get_job`. Fetch referenced outputs with `read_output`. V2 modules can drive SPI, GPIO, RMT and USB through native IDF APIs. The SDK includes screen and USB probe applications.
+Discover GPIO bindings, build profile and operations with `inspect_device`. Read the platform and peripheral skills using the returned IDs. Use `prepare_upload` and an authenticated raw HTTP PUT to transfer an ELF or binary input. Use `deploy_module` or `invoke_module`, then poll `get_job`. Fetch referenced outputs with `read_output`. The v3 SDK adds LEDC and ADC1 to the existing SPI, GPIO, RMT and USB support. The SG90 and joystick examples expose pulse width, release and joystick sampling. [Wiring and acceptance](docs/plans/0006-native-controls-and-status.md)
 
 After 30 healthy seconds or clean completion a module becomes eligible for local boot recovery. Inspect the latest snapshot before using `stop_module`, `rollback_module` or `reboot_device`. A manual stop keeps the module disabled across reboot. An attributed module crash leaves the base firmware online for diagnosis and manual recovery. [Device protocol](docs/specs/device-protocol-v2.md)
 
 Open the example's `board_io` duplex channel and supply its token as a bearer header when connecting to the returned WSS URL. A three-byte RGB payload controls the LED. The board streams real button state with its uptime. The onboard BOOT button on GPIO0 and RGB LED on GPIO38 are always present. Optional peripherals appear after the board confirms the operator's selection.
 
 The running application continues locally while the Relay is disconnected. After reconnect, inspect the board for its latest boot and activation IDs before issuing commands.
+
+The onboard RGB LED is white at idle and flashes yellow while the resident firmware receives an ELF. It turns green at application entry. Applications may change the color until they stop, when the firmware restores white.
 
 For a wired LAN demo, run `python scripts/test_peripherals.py screen` to draw the reference pattern or `python scripts/test_peripherals.py media` to capture an image, record audio and play a short tone. These tests use the local demo password, select the peripherals and replace the current module. Each build command accepts `--cc` for a compiler outside PATH.
 
